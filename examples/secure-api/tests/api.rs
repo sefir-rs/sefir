@@ -293,8 +293,17 @@ async fn refresh_rotation_and_reuse_detection_revoke_the_family() {
         .await;
     assert_eq!(me.status(), 200);
 
+    // Rotation replaced the old session, so the pre-rotation cookie is dead.
+    let old_session = client
+        .get("/me")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .send()
+        .await;
+    assert_problem(&old_session, 401, "unauthorized");
+
     // Replaying the consumed refresh token is treated as theft and revokes the
-    // whole family, including the currently valid descendant.
+    // whole family, including the currently valid descendant and its session.
     let replay = client
         .post("/auth/refresh")
         .header("host", HOST)
@@ -310,6 +319,14 @@ async fn refresh_rotation_and_reuse_detection_revoke_the_family() {
         .send()
         .await;
     assert_problem(&descendant, 401, "session_expired");
+
+    let rotated_session = client
+        .get("/me")
+        .header("host", HOST)
+        .header("cookie", &rotated_cookie)
+        .send()
+        .await;
+    assert_problem(&rotated_session, 401, "unauthorized");
 
     let garbage = client
         .post("/auth/refresh")

@@ -139,7 +139,12 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   family and returns `401 session_expired` to the client (audited as
   `refresh_reuse_detected`). Concurrent rotations fail closed: one wins and the
   loser triggers family revocation. Expiry and per-token/family revocation are
-  enforced. See ADR-0007 for the store atomicity contract.
+  enforced. When configured with `RefreshTokenManager::with_sessions`,
+  `issue_with_session`/`rotate_with_session` link each refresh record to its
+  session: rotation revokes the previous linked session, and reuse revokes
+  every session linked to the family in addition to the refresh tokens.
+  `examples/secure-api` uses the linked API end-to-end. See ADR-0007 for the
+  store atomicity contract.
 - **Audit hooks:** `AuditSink` receives secret-free events
   (`authentication_succeeded`, `authentication_failed`, `csrf_failed`, plus
   application-emitted login/logout/refresh events). Events carry action,
@@ -245,10 +250,13 @@ internet-facing hardened software:
   needed. Multi-instance deployments need shared counters.
 - The auth release does **not** yet include database/Redis-backed session,
   refresh, and API-key stores. In-memory stores are lost on restart
-  and are not shared across processes. Refresh-token reuse
-  revokes refresh tokens in the family, but does not retroactively revoke
-  already-issued session cookies; keep session idle/absolute timeouts short
-  enough for your risk profile. The audit sink is a hook only: no durable,
+  and are not shared across processes. Session revocation on refresh reuse and
+  rotation only covers sessions linked through the linked API
+  (`issue_with_session`/`rotate_with_session` or the example login/refresh
+  handlers); sessions created independently of `RefreshTokenManager` are not
+  tracked. A custom `RefreshTokenStore` must implement `family_session_ids`
+  and a custom `SessionStore` must implement `delete_by_id` for linked
+  revocation to work. The audit sink is a hook only: no durable,
   tamper-evident sink ships with the framework, and `MemoryAuditSink` is for
   tests/demos.
 - CSRF protection uses a per-session synchronizer token returned once in the

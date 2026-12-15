@@ -146,9 +146,14 @@ also needs to remain usable without a specific database.
   atomically consumes the old token through `RefreshTokenStore::consume`
   (compare-and-set). If the old token is already consumed (replay) or loses a
   concurrent rotation race, the whole family is revoked and `ReuseDetected` is
-  returned. Expiry and per-token/family revocation return `Invalid`. Linked
-  session cookies are not retroactively revoked on refresh reuse in this
-  release.
+  returned. Expiry and per-token/family revocation return `Invalid`.
+- Session linkage (extension): `RefreshTokenManager::with_sessions` and the
+  `issue_with_session`/`rotate_with_session` methods store each refresh
+  record's `session_id`. Rotation revokes the previous linked session and
+  creates a new one; reuse revokes every linked session returned by
+  `RefreshTokenStore::family_session_ids` through
+  `SessionStore::delete_by_id`. Stores implementing the traits must support
+  these methods; sessions created independently of the manager are not linked.
 - `AuditSink` receives secret-free `AuditEvent` values. `AuthService` emits
   auth success/failure and CSRF events automatically; login/logout/refresh
   handlers emit their own events via `AuthService::emit` or the sink. Events
@@ -161,11 +166,11 @@ also needs to remain usable without a specific database.
 ## Consequences
 
 - The current release implements authentication, sessions, CSRF, JWT/JWKS,
-  API keys, rotating refresh tokens with reuse detection, audit hooks, and
-  basic RBAC, plus a local `secure-api` example. It does **not** yet implement
-  OAuth2/OIDC flows, MFA/TOTP, durable DB/Redis stores, automatic Argon2
-  calibration, per-account login lockout, or revoking linked sessions on
-  refresh reuse. Those remain roadmap items and must not be claimed as present.
+  API keys, rotating refresh tokens with reuse detection and linked-session
+  revocation, audit hooks, and basic RBAC, plus a local `secure-api` example.
+  OIDC, MFA, and per-account login throttling are documented in ADR-0008 and
+  ADR-0009. Durable DB/Redis stores and automatic Argon2 calibration remain
+  roadmap items and must not be claimed as present.
 - The CSRF token is returned in the login response body and must be kept out of
   persistent web storage by clients where possible; XSS remains able to act as
   the user, as with any browser session design.

@@ -14,8 +14,9 @@ authorization pieces together:
   recovery codes cannot be reused
 - Opaque session cookie (`HttpOnly`, `SameSite=Lax`, local-development config)
 - Per-session CSRF token required in `X-CSRF-Token` for unsafe methods
-- Refresh-token rotation with **reuse detection**: replaying a consumed token
-  revokes the whole token family
+- Refresh-token rotation with **reuse detection** and linked sessions:
+  rotation retires the previous session and issues a new one; replaying a
+  consumed token revokes the whole token family and every linked session
 - RBAC (`member`, `viewer`, `admin`) and ownership checks (`404` for another
   user's todo, so existence is not disclosed)
 - Auth audit events (`login_succeeded`, `authentication_succeeded`,

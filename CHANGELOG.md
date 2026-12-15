@@ -117,6 +117,14 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   challenge without a cookie; end-to-end test covers enrollment, CSRF,
   single-use challenge, TOTP replay rejection, recovery-code normalization and
   reuse rejection, audit actions, and secret-free audit output.
+- Session/refresh linkage: `RefreshTokenManager::with_sessions`,
+  `issue_with_session[_at]`, `rotate_with_session[_at]`,
+  `LinkedRefreshRotation`, `IssuedSessionTokens`, `session_id` on
+  `RefreshTokenRecord`, `SessionStore::delete_by_id`,
+  `RefreshTokenStore::family_session_ids`, and `SessionManager::revoke_by_id`.
+  Rotation revokes the previous linked session; refresh reuse revokes every
+  linked session in the family. `examples/secure-api` uses the linked API and
+  tests verify pre-rotation cookies die and reuse kills the active session.
 - ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client),
   ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
   and ADR-0009 (MFA helpers and per-account login throttling).

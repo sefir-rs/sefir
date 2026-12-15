@@ -11,6 +11,7 @@ use tokio::sync::RwLock;
 
 use crate::crypto::{random_hex, random_token, sha256_token};
 use crate::error::AuthError;
+use crate::session::{IssuedSession, SessionManager};
 
 const DEFAULT_REFRESH_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -38,6 +39,11 @@ pub struct RefreshTokenRecord {
     pub replaced_by: Option<String>,
     /// Revocation time, set when the whole family is revoked.
     pub revoked_at: Option<u64>,
+    /// Public id of the session created alongside this token, when the family
+    /// is linked to sessions. On refresh-token reuse, every linked session in
+    /// the family is revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl fmt::Debug for RefreshTokenRecord {
@@ -53,6 +59,7 @@ impl fmt::Debug for RefreshTokenRecord {
             .field("consumed_at", &self.consumed_at)
             .field("replaced_by", &"[REDACTED]")
             .field("revoked_at", &self.revoked_at)
+            .field("session_id", &self.session_id)
             .finish()
     }
 }
@@ -89,6 +96,28 @@ pub enum RefreshRotation {
     Invalid,
 }
 
+/// Result of rotating a refresh token when sessions are linked to the family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkedRefreshRotation {
+    /// The token was rotated and a fresh session was created for the new
+    /// token; the previous linked session was revoked.
+    Rotated(Box<IssuedSessionTokens>),
+    /// A previously consumed token was presented again. The whole family and
+    /// every linked session in it have been revoked.
+    ReuseDetected,
+    /// The token is unknown, expired, or individually revoked.
+    Invalid,
+}
+
+/// A refresh token paired with the session created alongside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedSessionTokens {
+    /// Newly created session.
+    pub session: IssuedSession,
+    /// Newly issued refresh token linked to `session.record.id`.
+    pub refresh: IssuedRefreshToken,
+}
+
 /// Backing store for rotating refresh tokens.
 ///
 /// `consume` must be atomic (compare-and-set): it returns `true` only for the
@@ -114,6 +143,8 @@ pub trait RefreshTokenStore: Send + Sync {
     async fn revoke_family(&self, family_id: &str, revoked_at: u64) -> Result<usize, AuthError>;
     /// Revokes one record; returns whether it changed.
     async fn revoke(&self, token_hash: &str, revoked_at: u64) -> Result<bool, AuthError>;
+    /// Returns the distinct session ids linked to records in `family_id`.
+    async fn family_session_ids(&self, family_id: &str) -> Result<Vec<String>, AuthError>;
 }
 
 /// In-memory refresh-token store for tests and single-process services.
@@ -184,6 +215,20 @@ impl RefreshTokenStore for MemoryRefreshTokenStore {
         record.revoked_at = Some(revoked_at);
         Ok(true)
     }
+
+    async fn family_session_ids(&self, family_id: &str) -> Result<Vec<String>, AuthError> {
+        let mut ids: Vec<String> = self
+            .records
+            .read()
+            .await
+            .values()
+            .filter(|record| record.family_id == family_id)
+            .filter_map(|record| record.session_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
 }
 
 /// Configuration for refresh tokens.
@@ -222,6 +267,7 @@ impl Default for RefreshConfig {
 pub struct RefreshTokenManager {
     store: Arc<dyn RefreshTokenStore>,
     config: Arc<RefreshConfig>,
+    sessions: Option<SessionManager>,
 }
 
 impl fmt::Debug for RefreshTokenManager {
@@ -255,7 +301,53 @@ impl RefreshTokenManager {
         Ok(Self {
             store,
             config: Arc::new(config),
+            sessions: None,
         })
+    }
+
+    /// Links this manager to a session manager.
+    ///
+    /// With sessions configured, [`RefreshTokenManager::issue_with_session`]
+    /// and [`RefreshTokenManager::rotate_with_session`] create sessions bound
+    /// to refresh records, and refresh-token reuse revokes every session
+    /// linked to the affected family (including on plain
+    /// [`RefreshTokenManager::rotate`]).
+    #[must_use]
+    pub fn with_sessions(mut self, sessions: SessionManager) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
+    fn require_sessions(&self) -> Result<&SessionManager, AuthError> {
+        self.sessions.as_ref().ok_or_else(|| {
+            AuthError::Config(
+                "RefreshTokenManager has no SessionManager; call with_sessions first".to_owned(),
+            )
+        })
+    }
+
+    async fn revoke_linked_sessions(&self, family_id: &str) -> Result<usize, AuthError> {
+        let Some(sessions) = &self.sessions else {
+            return Ok(0);
+        };
+        let ids = self.store.family_session_ids(family_id).await?;
+        let mut revoked = 0;
+        for id in ids {
+            if sessions.revoke_by_id(&id).await? {
+                revoked += 1;
+            }
+        }
+        Ok(revoked)
+    }
+
+    async fn revoke_family_and_sessions(
+        &self,
+        family_id: &str,
+        now_secs: u64,
+    ) -> Result<(), AuthError> {
+        self.store.revoke_family(family_id, now_secs).await?;
+        self.revoke_linked_sessions(family_id).await?;
+        Ok(())
     }
 
     /// Creates a manager backed by a new [`MemoryRefreshTokenStore`].
@@ -316,9 +408,74 @@ impl RefreshTokenManager {
             consumed_at: None,
             replaced_by: None,
             revoked_at: None,
+            session_id: None,
         };
         self.store.insert(record.clone()).await?;
         Ok(IssuedRefreshToken { token: raw, record })
+    }
+
+    /// Starts a new token family and a linked session using the current time.
+    ///
+    /// Requires [`RefreshTokenManager::with_sessions`]. If the refresh record
+    /// cannot be stored, the new session is revoked on a best-effort basis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] when no session manager is configured,
+    /// or [`AuthError::Rng`]/[`AuthError::Store`] on generation or storage
+    /// failure.
+    pub async fn issue_with_session(
+        &self,
+        subject: impl Into<String>,
+        roles: Vec<String>,
+        scopes: Vec<String>,
+    ) -> Result<IssuedSessionTokens, AuthError> {
+        self.issue_with_session_at(SystemTime::now(), subject, roles, scopes)
+            .await
+    }
+
+    /// Starts a new token family and a linked session at an explicit time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] when no session manager is configured,
+    /// or [`AuthError::Rng`]/[`AuthError::Store`] on generation or storage
+    /// failure.
+    pub async fn issue_with_session_at(
+        &self,
+        now: SystemTime,
+        subject: impl Into<String>,
+        roles: Vec<String>,
+        scopes: Vec<String>,
+    ) -> Result<IssuedSessionTokens, AuthError> {
+        let sessions = self.require_sessions()?;
+        let subject = subject.into();
+        let session = sessions
+            .create_at(now, subject.clone(), roles.clone(), scopes.clone())
+            .await?;
+        let raw = random_token(32)?;
+        let now_secs = unix_secs(now);
+        let record = RefreshTokenRecord {
+            token_hash: sha256_token(raw.as_bytes()),
+            family_id: random_hex(16)?,
+            subject,
+            roles,
+            scopes,
+            created_at: now_secs,
+            expires_at: now_secs.saturating_add(self.config.ttl.as_secs()),
+            consumed_at: None,
+            replaced_by: None,
+            revoked_at: None,
+            session_id: Some(session.record.id.clone()),
+        };
+        if let Err(error) = self.store.insert(record.clone()).await {
+            let _ = sessions.revoke(&session.session_token).await;
+            return Err(error);
+        }
+        Ok(IssuedSessionTokens {
+            session,
+            refresh: IssuedRefreshToken { token: raw, record },
+        })
     }
 
     /// Rotates a refresh token using the current time.
@@ -355,7 +512,8 @@ impl RefreshTokenManager {
             return Ok(RefreshRotation::Invalid);
         }
         if old.consumed_at.is_some() {
-            self.store.revoke_family(&old.family_id, now_secs).await?;
+            self.revoke_family_and_sessions(&old.family_id, now_secs)
+                .await?;
             return Ok(RefreshRotation::ReuseDetected);
         }
 
@@ -371,6 +529,7 @@ impl RefreshTokenManager {
             consumed_at: None,
             replaced_by: None,
             revoked_at: None,
+            session_id: None,
         };
         self.store.insert(new_record.clone()).await?;
 
@@ -386,12 +545,132 @@ impl RefreshTokenManager {
             Ok(false) => {
                 // Lost a race with another rotation or a concurrent revocation.
                 // Fail closed: revoke the whole family, including the token we
-                // just inserted.
-                self.store.revoke_family(&old.family_id, now_secs).await?;
+                // just inserted, and any linked sessions.
+                self.revoke_family_and_sessions(&old.family_id, now_secs)
+                    .await?;
                 Ok(RefreshRotation::ReuseDetected)
             }
             Err(error) => {
-                let _ = self.store.revoke_family(&old.family_id, now_secs).await;
+                let _ = self
+                    .revoke_family_and_sessions(&old.family_id, now_secs)
+                    .await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Rotates a refresh token using the current time and creates a fresh
+    /// linked session, revoking the previous linked session.
+    ///
+    /// Requires [`RefreshTokenManager::with_sessions`]. On reuse, the token
+    /// family and every linked session in the family are revoked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] when no session manager is configured,
+    /// or [`AuthError::Store`]/[`AuthError::Rng`] on backend failure.
+    pub async fn rotate_with_session(
+        &self,
+        raw_token: &str,
+    ) -> Result<LinkedRefreshRotation, AuthError> {
+        self.rotate_with_session_at(raw_token, SystemTime::now())
+            .await
+    }
+
+    /// Rotates a refresh token at an explicit time and creates a fresh linked
+    /// session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] when no session manager is configured,
+    /// or [`AuthError::Store`]/[`AuthError::Rng`] on backend failure.
+    pub async fn rotate_with_session_at(
+        &self,
+        raw_token: &str,
+        now: SystemTime,
+    ) -> Result<LinkedRefreshRotation, AuthError> {
+        let sessions = self.require_sessions()?;
+        if raw_token.is_empty() || raw_token.len() > 512 {
+            return Ok(LinkedRefreshRotation::Invalid);
+        }
+        let old_hash = sha256_token(raw_token.as_bytes());
+        let Some(old) = self.store.get(&old_hash).await? else {
+            return Ok(LinkedRefreshRotation::Invalid);
+        };
+        let now_secs = unix_secs(now);
+
+        if old.revoked_at.is_some() || now_secs >= old.expires_at {
+            return Ok(LinkedRefreshRotation::Invalid);
+        }
+        if old.consumed_at.is_some() {
+            self.revoke_family_and_sessions(&old.family_id, now_secs)
+                .await?;
+            return Ok(LinkedRefreshRotation::ReuseDetected);
+        }
+
+        let new_session = sessions
+            .create_at(
+                now,
+                old.subject.clone(),
+                old.roles.clone(),
+                old.scopes.clone(),
+            )
+            .await?;
+        let new_raw = random_token(32)?;
+        let new_record = RefreshTokenRecord {
+            token_hash: sha256_token(new_raw.as_bytes()),
+            family_id: old.family_id.clone(),
+            subject: old.subject.clone(),
+            roles: old.roles.clone(),
+            scopes: old.scopes.clone(),
+            created_at: now_secs,
+            expires_at: now_secs.saturating_add(self.config.ttl.as_secs()),
+            consumed_at: None,
+            replaced_by: None,
+            revoked_at: None,
+            session_id: Some(new_session.record.id.clone()),
+        };
+        if let Err(error) = self.store.insert(new_record.clone()).await {
+            let _ = sessions.revoke_by_id(&new_session.record.id).await;
+            return Err(error);
+        }
+
+        match self
+            .store
+            .consume(&old_hash, now_secs, &new_record.token_hash)
+            .await
+        {
+            Ok(true) => {
+                // The previous session linked to this family is replaced by
+                // the new session. If cleanup fails, fail closed by revoking
+                // the family and all linked sessions.
+                if let Some(old_session_id) = old.session_id.as_deref()
+                    && let Err(error) = sessions.revoke_by_id(old_session_id).await
+                {
+                    let _ = self
+                        .revoke_family_and_sessions(&old.family_id, now_secs)
+                        .await;
+                    return Err(error);
+                }
+                Ok(LinkedRefreshRotation::Rotated(Box::new(
+                    IssuedSessionTokens {
+                        session: new_session,
+                        refresh: IssuedRefreshToken {
+                            token: new_raw,
+                            record: new_record,
+                        },
+                    },
+                )))
+            }
+            Ok(false) => {
+                self.revoke_family_and_sessions(&old.family_id, now_secs)
+                    .await?;
+                Ok(LinkedRefreshRotation::ReuseDetected)
+            }
+            Err(error) => {
+                let _ = self
+                    .revoke_family_and_sessions(&old.family_id, now_secs)
+                    .await;
                 Err(error)
             }
         }
@@ -645,6 +924,110 @@ mod tests {
             manager.rotate(&winner.token).await.expect("rotate"),
             RefreshRotation::Invalid
         );
+    }
+
+    #[tokio::test]
+    async fn linked_sessions_rotate_and_are_revoked_on_reuse() {
+        let sessions = SessionManager::in_memory(crate::SessionConfig::for_local_development())
+            .expect("session config");
+        let manager = RefreshTokenManager::in_memory(config())
+            .expect("refresh config")
+            .with_sessions(sessions.clone());
+        let now = SystemTime::now();
+
+        let first = manager
+            .issue_with_session_at(
+                now,
+                "user-1",
+                vec!["member".to_owned()],
+                vec!["todos:read".to_owned()],
+            )
+            .await
+            .expect("issued");
+        assert_eq!(
+            first.refresh.record.session_id.as_deref(),
+            Some(first.session.record.id.as_str())
+        );
+        assert!(
+            sessions
+                .authenticate(&first.session.session_token)
+                .await
+                .expect("authenticate")
+                .is_some()
+        );
+
+        let rotated = manager
+            .rotate_with_session_at(&first.refresh.token, now + Duration::from_secs(30))
+            .await
+            .expect("rotate");
+        let LinkedRefreshRotation::Rotated(second) = rotated else {
+            panic!("expected rotation, got {rotated:?}");
+        };
+        assert_eq!(
+            second.refresh.record.family_id,
+            first.refresh.record.family_id
+        );
+        assert_ne!(second.session.record.id, first.session.record.id);
+        assert!(
+            sessions
+                .authenticate(&first.session.session_token)
+                .await
+                .expect("authenticate")
+                .is_none(),
+            "the previous linked session is revoked on rotation"
+        );
+        assert!(
+            sessions
+                .authenticate(&second.session.session_token)
+                .await
+                .expect("authenticate")
+                .is_some()
+        );
+
+        // Replaying the consumed token revokes the family and the currently
+        // linked session.
+        assert_eq!(
+            manager
+                .rotate_with_session_at(&first.refresh.token, now + Duration::from_secs(60))
+                .await
+                .expect("rotate"),
+            LinkedRefreshRotation::ReuseDetected
+        );
+        assert!(
+            sessions
+                .authenticate(&second.session.session_token)
+                .await
+                .expect("authenticate")
+                .is_none(),
+            "linked session revoked after refresh reuse"
+        );
+        assert_eq!(
+            manager
+                .rotate_with_session_at("not-a-token", now)
+                .await
+                .expect("rotate"),
+            LinkedRefreshRotation::Invalid
+        );
+        assert_eq!(
+            manager
+                .rotate_with_session_at("", now)
+                .await
+                .expect("rotate"),
+            LinkedRefreshRotation::Invalid
+        );
+
+        // The linked API requires a configured session manager.
+        let standalone = RefreshTokenManager::in_memory(config()).expect("refresh config");
+        assert!(matches!(
+            standalone
+                .issue_with_session("user-1", vec![], vec![])
+                .await,
+            Err(AuthError::Config(_))
+        ));
+        assert!(matches!(
+            standalone.rotate_with_session("token").await,
+            Err(AuthError::Config(_))
+        ));
     }
 
     #[test]

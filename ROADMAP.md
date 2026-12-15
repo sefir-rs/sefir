@@ -136,8 +136,11 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
 - [ ] Built-in MFA framework helpers beyond the example; DB/Redis-backed
       session, refresh, and API-key stores; durable production audit sink;
       encrypted TOTP secret storage and recent-reauth enrollment flow.
-- [ ] Revoke linked sessions when refresh-token reuse is detected (current
-      revocation covers the refresh family only); session/refresh linkage.
+- [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,
+      `issue_with_session`/`rotate_with_session`, linked session ids on refresh
+      records, previous-session revocation on rotation, and revocation of every
+      linked session in the family on refresh-token reuse; wired into
+      `examples/secure-api` with end-to-end assertions.
 
 **Gate:** full auth attack matrix (algorithm confusion, `alg:none`, forged
 `kid`, stale tokens, audience mismatch, session fixation, CSRF, IDOR, refresh

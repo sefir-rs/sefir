@@ -106,6 +106,10 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<(), AuthError>;
     /// Deletes a session; returns whether it existed.
     async fn delete(&self, token_hash: &str) -> Result<bool, AuthError>;
+    /// Deletes the session whose record has `id` (the public session
+    /// identifier). Used to revoke sessions linked to a refresh-token family.
+    /// Returns whether a session was removed.
+    async fn delete_by_id(&self, id: &str) -> Result<bool, AuthError>;
 }
 
 /// In-memory session store for examples, tests, and single-process services.
@@ -163,6 +167,17 @@ impl SessionStore for MemorySessionStore {
 
     async fn delete(&self, token_hash: &str) -> Result<bool, AuthError> {
         Ok(self.sessions.write().await.remove(token_hash).is_some())
+    }
+
+    async fn delete_by_id(&self, id: &str) -> Result<bool, AuthError> {
+        let mut sessions = self.sessions.write().await;
+        let Some(token_hash) = sessions
+            .iter()
+            .find_map(|(hash, record)| (record.id == id).then(|| hash.clone()))
+        else {
+            return Ok(false);
+        };
+        Ok(sessions.remove(&token_hash).is_some())
     }
 }
 
@@ -418,6 +433,19 @@ impl SessionManager {
         }
         let token_hash = sha256_token(token.as_bytes());
         self.store.delete(&token_hash).await
+    }
+
+    /// Revokes a session by its public record id (for example one linked to a
+    /// refresh-token family). Returns whether a session was removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the store fails.
+    pub async fn revoke_by_id(&self, id: &str) -> Result<bool, AuthError> {
+        if id.is_empty() || id.len() > 128 {
+            return Ok(false);
+        }
+        self.store.delete_by_id(id).await
     }
 
     /// Extracts the raw session token from all `Cookie` headers in `headers`.

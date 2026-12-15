@@ -188,14 +188,9 @@ async fn login(
     }
     state.throttle.record_success(&input.username);
 
-    let session = state
-        .sessions
-        .create(&user.subject, user.roles.clone(), Vec::new())
-        .await
-        .map_err(ApiError::internal_from)?;
-    let refresh = state
+    let issued = state
         .refresh
-        .issue(&user.subject, user.roles.clone(), Vec::new())
+        .issue_with_session(&user.subject, user.roles.clone(), Vec::new())
         .await
         .map_err(ApiError::internal_from)?;
     state.audit.record(
@@ -206,11 +201,11 @@ async fn login(
 
     cookie_response(
         &state.sessions,
-        &session.session_token,
+        &issued.session.session_token,
         serde_json::json!({
             "subject": user.subject,
-            "csrfToken": session.csrf_token,
-            "refreshToken": refresh.token,
+            "csrfToken": issued.session.csrf_token,
+            "refreshToken": issued.refresh.token,
         }),
     )
 }
@@ -354,14 +349,9 @@ async fn verify_mfa(
         AuditEvent::new(AuditAction::MfaVerified, AuditOutcome::Success).with_subject(&subject),
     );
 
-    let session = state
-        .sessions
-        .create(&subject, challenge.roles.clone(), Vec::new())
-        .await
-        .map_err(ApiError::internal_from)?;
-    let refresh = state
+    let issued = state
         .refresh
-        .issue(&subject, challenge.roles, Vec::new())
+        .issue_with_session(&subject, challenge.roles.clone(), Vec::new())
         .await
         .map_err(ApiError::internal_from)?;
     state.audit.record(
@@ -371,11 +361,11 @@ async fn verify_mfa(
     );
     cookie_response(
         &state.sessions,
-        &session.session_token,
+        &issued.session.session_token,
         serde_json::json!({
             "subject": subject,
-            "csrfToken": session.csrf_token,
-            "refreshToken": refresh.token,
+            "csrfToken": issued.session.csrf_token,
+            "refreshToken": issued.refresh.token,
         }),
     )
 }
@@ -391,34 +381,30 @@ async fn refresh(
 ) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
     match state
         .refresh
-        .rotate(&input.refresh_token)
+        .rotate_with_session(&input.refresh_token)
         .await
         .map_err(ApiError::internal_from)?
     {
-        RefreshRotation::Rotated(issued) => {
-            let subject = issued.record.subject.clone();
-            let roles = issued.record.roles.clone();
-            let scopes = issued.record.scopes.clone();
-            let session = state
-                .sessions
-                .create(&subject, roles, scopes)
-                .await
-                .map_err(ApiError::internal_from)?;
+        LinkedRefreshRotation::Rotated(tokens) => {
+            let tokens = *tokens;
+            let subject = tokens.refresh.record.subject.clone();
             state.audit.record(
                 AuditEvent::new(AuditAction::RefreshRotated, AuditOutcome::Success)
                     .with_subject(&subject),
             );
             cookie_response(
                 &state.sessions,
-                &session.session_token,
+                &tokens.session.session_token,
                 serde_json::json!({
                     "subject": subject,
-                    "csrfToken": session.csrf_token,
-                    "refreshToken": issued.token,
+                    "csrfToken": tokens.session.csrf_token,
+                    "refreshToken": tokens.refresh.token,
                 }),
             )
         }
-        RefreshRotation::ReuseDetected => {
+        LinkedRefreshRotation::ReuseDetected => {
+            // The manager has already revoked the refresh family and every
+            // session linked to it.
             state.audit.record(
                 AuditEvent::new(AuditAction::RefreshReuseDetected, AuditOutcome::Denied)
                     .with_reason("refresh_token_replay"),
@@ -429,7 +415,7 @@ async fn refresh(
                 "Session expired. Please sign in again.",
             ))
         }
-        RefreshRotation::Invalid => {
+        LinkedRefreshRotation::Invalid => {
             state.audit.record(
                 AuditEvent::new(AuditAction::RefreshRejected, AuditOutcome::Failure)
                     .with_reason("invalid_refresh_token"),
@@ -605,7 +591,8 @@ pub fn app() -> App {
     let refresh = RefreshTokenManager::in_memory(RefreshConfig {
         ttl: Duration::from_secs(REFRESH_TTL_DAYS * 24 * 60 * 60),
     })
-    .expect("refresh config");
+    .expect("refresh config")
+    .with_sessions(sessions.clone());
     let audit = Arc::new(MemoryAuditSink::new());
     let throttle = LoginLimiter::default_limiter();
     let mfa_challenges = MfaChallengeManager::default_manager();

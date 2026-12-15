@@ -40,8 +40,8 @@ pub use oidc::{
 pub use password::{MIN_ITERATIONS, MIN_MEMORY_KIB, MIN_OUTPUT_BYTES, PasswordHasher};
 pub use rbac::{AuthContext, AuthMethod, Rbac};
 pub use refresh::{
-    IssuedRefreshToken, MemoryRefreshTokenStore, RefreshConfig, RefreshRotation,
-    RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore,
+    IssuedRefreshToken, IssuedSessionTokens, LinkedRefreshRotation, MemoryRefreshTokenStore,
+    RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore,
 };
 pub use service::{AuthService, AuthUser, CSRF_HEADER, OptionalAuthUser};
 pub use session::{
