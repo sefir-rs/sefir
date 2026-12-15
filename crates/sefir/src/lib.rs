@@ -58,6 +58,7 @@ pub use sefir_core::{
     is_valid_email, problem_type_uri, routes,
 };
 pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
+pub use sefir_security::{Cors, HeaderPolicy, Hsts, RateLimit, Security};
 
 /// The items most applications import with `use sefir::prelude::*;`.
 pub mod prelude {
@@ -66,6 +67,7 @@ pub mod prelude {
         ApiError, ApiResult, Json, NoContent, Path, Query, Schema, State, Validate, Validated,
     };
     pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
+    pub use sefir_security::{Cors, HeaderPolicy, Hsts, RateLimit, Security};
 }
 
 /// In-memory test utilities.

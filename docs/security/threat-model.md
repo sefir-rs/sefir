@@ -1,6 +1,6 @@
-# Sefir Threat Model (v0.1)
+# Sefir Threat Model (v0.2 development)
 
-- **Version:** 1.0 (v0.1.0 core)
+- **Version:** 1.1 (v0.1 core + first v0.2 security slice)
 - **Last updated:** 2026-12-15
 - **Owner:** Sefir maintainers
 - **Review trigger:** every release, and any change to extractors, validation,
@@ -17,9 +17,10 @@ crates, the generated handler and derive code, and the example applications as
 demonstrations.
 
 Assumed deployment: an application built with Sefir runs behind a TLS-
-terminating reverse proxy or load balancer. v0.1 has no TLS listener, no HSTS,
-and no trusted-proxy configuration, so TLS and hop-by-hop hardening are the
-operator's responsibility today.
+terminating reverse proxy or load balancer. Sefir has no TLS listener and no
+trusted-proxy configuration yet; `assume_https(true)` only tells the security
+middleware that a trusted proxy terminates TLS. TLS and hop-by-hop hardening
+remain the operator's responsibility.
 
 The framework cannot enforce application authorization or business rules.
 Object ownership checks, tenant isolation, and workflow-specific abuse limits
@@ -50,12 +51,16 @@ hard to forget once the auth module lands.
        ▼
  ┌──────────────────────────── Sefir process ────────────────────────────┐
  │ 1. request-ID layer: strips client x-request-id, sets fresh UUID      │
- │ 2. tracing layer                                                      │
- │ 3. router: method/path match, 404/405 fallbacks                       │
- │ 4. extractors: Json / Validated / Query / Path / State               │
+ │ 2. tracing layer + response request-ID propagation                    │
+ │ 3. security middleware: URI/header limits, host allowlist, per-peer   │
+ │    rate limit, CORS preflight/headers, concurrency cap, timeout       │
+ │ 4. panic-catching layer → sanitized 500 Problem Details                │
+ │ 5. body-limit layer + router: method/path match, 404/405 fallbacks    │
+ │ 6. extractors: Json / Validated / Query / Path / State                │
  │       └─ structural parsing, body limit, Validate rules              │
- │ 5. handler → application state (SefirState) and business logic        │
- │ 6. response: Json / NoContent / ApiError → Problem Details            │
+ │ 7. handler → application state (SefirState) and business logic        │
+ │ 8. response: Json / NoContent / ApiError → Problem Details            │
+ │    ← security headers are added on the way out to every response      │
  └───────────────────────────────────────────────────────────────────────┘
        │
        ▼
@@ -77,19 +82,19 @@ exists but gaps remain), **Planned** (not present; scheduled).
 | 1 | **Broken object-level authorization (BOLA/IDOR)** — user A reads or modifies user B's resource | Typed `Path`/`Query`/`Json` extraction; no automatic data access. Examples only handle in-memory todos. | Planned (v0.3) | `AuthUser` and policy/capability extractors, default-deny templates, ownership tests in `secure-api`, route policy checklist |
 | 2 | **Broken authentication** — credential stuffing, token forgery, session fixation | No authentication module exists, so there is no framework auth code to misconfigure. `security = "bearer"` only documents OpenAPI metadata. | Planned (v0.3) | Argon2id calibration, constant-time verification, enumeration-resistant responses, login throttling, JWT algorithm pinning and claim validation, `kid` allowlist with JWKS rotation, hashed opaque sessions, refresh rotation with reuse detection, `__Host-` cookie attributes |
 | 3 | **Broken object property-level authorization / mass assignment** — client sets `is_admin`, `owner_id`, `role` | Handlers receive typed DTOs; fields that do not exist on the DTO cannot be assigned. `#[serde(deny_unknown_fields)]` and the matching `additionalProperties: false` schema are easy to enable and used in the Todo example's input DTOs. Output DTOs are separate types in examples. | Partial | Strict DTO mode in templates and docs; derive-generated redaction helpers; tests that extra fields are rejected |
-| 4 | **Unrestricted resource consumption** — huge JSON, slow bodies, many concurrent requests, expensive validation | Axum's default request body limit (2 MiB) applies to `Json` extraction; failing bodies return `413 payload_too_large` as Problem Details. Derived `length`/`range` rules bound accepted values. No rate limiting, concurrency cap, or per-route limits. | Partial | Configurable per-route body/multipart limits, byte and time limits, header/URI limits, handler timeouts, concurrency caps, in-memory + Redis rate limiting, decompression-bomb ratio limits, pagination caps |
+| 4 | **Unrestricted resource consumption** — huge JSON, slow bodies, many concurrent requests, expensive validation | Security middleware enforces a configurable 2 MiB body limit via Axum's body-limit layer, an 8 KiB URI limit, 100 headers / 8 KiB per value, a 30 s request timeout, an optional concurrency cap (excess returns `503 overloaded`), and an optional bounded in-memory per-peer rate limit (`429 rate_limited`, `Retry-After`). Derived `length`/`range` rules bound accepted values. No per-route limits or shared/Redis limiter yet; request decompression is not implemented, so compressed bodies are not a reachable path. | Partial | Per-route body/multipart limits, Redis/shared limiter, decompression-bomb ratio limits if decompression is added, JSON depth limits, pagination caps |
 | 5 | **Broken function-level authorization** — calling admin endpoints directly | No authorization layer yet; routes exist wherever mounted. | Planned (v0.3) | Explicit `Can(...)`/policy extractors, role/permission matrix tests, default-deny route groups, OpenAPI security requirements aligned with enforcement |
 | 6 | **Unrestricted sensitive business flows** — repeated coupon use, credential stuffing, spam | Typed input validation; no business-flow controls in the framework. | Planned (v0.3+) | Idempotency keys (v0.4), strict per-route rate limits, one-time tokens, anti-automation hooks, example flow limits |
 | 7 | **Server-side request forgery (SSRF)** — server fetches attacker-chosen URL | No outbound HTTP helper exists in v0.1. | Planned (v0.2) | `SafeHttpClient`: http/https only, resolve and reject loopback/private/link-local/metadata ranges (including IPv4-mapped IPv6), pin resolved IP to prevent DNS rebinding, re-validate redirects, response size/time limits, webhook signature helper |
-| 8 | **Security misconfiguration** — verbose errors, permissive CORS, missing headers, exposed docs, spoofed proxy headers | Problem Details for all framework errors; `internal_from` hides internal detail; `x-request-id` from clients is stripped; docs are opt-in; `.env` is not loaded automatically; no Server version banner from Sefir. No CORS, CSRF, CSP/security headers, host allowlist, or proxy trust handling yet. | Partial | Production profile that refuses weak config, security headers, explicit-origin CORS (never `*` with credentials), CSRF defenses, host allowlist, trusted-proxy CIDR handling, fail-closed checks |
+| 8 | **Security misconfiguration** — verbose errors, permissive CORS, missing headers, exposed docs, spoofed proxy headers | Problem Details for all framework errors; `internal_from` hides internal detail; `x-request-id` from clients is stripped; docs are opt-in; `.env` is not loaded automatically; no Server version banner. `Security::default()` adds CSP `frame-ancestors 'none'`, nosniff, frame denial, referrer/permissions policies, COOP/CORP to every response, including errors. CORS is deny-by-default with explicit origin/method/header allowlists; wildcard origin + credentials and wildcard request headers panic at configuration time. Host allowlist is available (empty default only for development). HSTS requires explicit configuration and `assume_https(true)` behind a trusted TLS proxy. Forwarded headers are deliberately ignored. No fail-closed production profile or CSRF protection yet. | Partial | Production profile that refuses weak config (including empty host allowlist and docs enabled), CSRF defenses with sessions, trusted-proxy CIDR handling, self-hosted docs/CSP recipe |
 | 9 | **Improper inventory management** — undocumented or forgotten endpoints, stale versions | OpenAPI 3.1 is generated from registered routes, hidden routes can be excluded, docs can be disabled by not calling `.docs(...)`, test client can enumerate registered routes only through code. | Partial | CLI route listing, deprecation/sunset headers, spec-vs-router contract test, API versioning helpers |
 | 10 | **Unsafe consumption of external services** — trusting oversized or malicious upstream responses | No outbound client in v0.1. | Planned (v0.2+) | Bounded `SafeHttpClient`, schema-validated upstream DTOs, webhook HMAC/timestamp/replay window helpers |
 | A | **Injection** — SQL, path traversal, header/CRLF injection, XSS through API responses | Strongly typed DTOs; `Json<T>` and `Path<T>` reject malformed values; `ApiError` writes JSON via Serde, not string concatenation; email validation rejects whitespace/control characters. No database layer yet, no file-serving helper yet. | Partial | SQLx-only helpers with parameterized queries, traversal-safe signed file responses, response-header validation, ReDoS-safe custom validation rules |
 | B | **Information disclosure through errors** — SQL, paths, secrets in responses | `ApiError::internal_from` logs the source and returns "An unexpected error occurred."; tests assert secrets do not appear; 404/405/extractor errors reveal no internals. Serialization failures during `Json` response conversion also go through `internal_from`. | Implemented (for covered paths) | Panic-catching layer, log redaction for future `Secret<T>` and auth modules, review of every new reject path |
 | C | **Log injection and correlation spoofing** | Client-supplied `x-request-id` is removed before a fresh UUID is generated and propagated. Request tracing is structured. | Implemented | Configurable trusted-proxy request IDs for operators who terminate at a trusted gateway; log field redaction |
-| D | **Panic or crash** | No panic-catching layer. Tokio isolates task panics, but the client may receive a dropped connection without Problem Details. | Planned (v0.2) | Catch-panic middleware returning sanitized `500` Problem Details and logging the panic; no `unwrap`/`expect` on request-driven paths |
-| E | **Cross-site request forgery / cross-origin reads** | No cookie-authenticated sessions exist yet, so there is no session CSRF surface in the framework. Docs routes and JSON endpoints are readable cross-origin only according to browser rules; no CORS headers are emitted, so browsers block cross-origin reads. | Planned (v0.2) | Explicit-allowlist CORS, Origin/Sec-Fetch-Site checks plus session-bound CSRF tokens for cookie-auth unsafe methods |
-| F | **Denial of service via algorithmic complexity** | `length` limits bound string/collection validation work; no user-supplied regex rule exists. JSON nesting and decompression limits still depend on Axum defaults and absence of request decompression. | Partial | Depth limits for JSON, decompression-bomb protection, fuzzing, timeouts |
+| D | **Panic or crash** | `CatchPanicLayer` wraps handlers inside the security middleware. Unwinding panics are logged server-side (including the payload text) and returned as sanitized `500 internal_error` Problem Details with security headers and a request ID. Tokio isolates task panics outside the HTTP layer as before. Request body/URI/header limits and timeouts bound common crash vectors. | Implemented | Continue removing `unwrap`/`expect` from request-driven paths; fuzz targets and a tested panic-free CI policy |
+| E | **Cross-site request forgery / cross-origin reads** | CORS is deny-by-default with an explicit origin/method/header allowlist. Preflights from unlisted origins, methods, or headers return `403` Problem Details before reaching a handler; actual requests from unlisted origins receive no `Access-Control-Allow-*` headers; `Vary: Origin` is added. No cookie-authenticated sessions exist yet, so there is no session CSRF surface in the framework. | Partial | Session-bound CSRF tokens plus `Origin`/`Sec-Fetch-Site` checks for cookie-auth unsafe methods in the auth integration work |
+| F | **Denial of service via algorithmic complexity** | `length` limits bound string/collection validation work; no user-supplied regex rule exists. Request timeouts, concurrency cap, rate limiting, URI/header/body limits, and panic catching reduce single-request and flood risk. JSON nesting depth is not explicitly configured beyond library defaults; fuzz harnesses exist but have not been run in CI. | Partial | JSON depth limits, decompression-bomb protection if decompression is added, nightly timed fuzzing, load-test evidence |
 | G | **Supply chain compromise** | Minimal dependency set; workspace crates forbid `unsafe`; lockfile committed; CI runs `cargo-audit` and `cargo-deny`; actions pinned to commit SHAs with read-only permissions. | Partial | Trusted publishing via OIDC, signed tags/releases, SBOM, dependency-review action, periodic dependency review, optional `cargo-vet` |
 | H | **Documentation surface exposure / third-party script risk** | Docs are opt-in; `/openapi.json` only exists with `.openapi(...)`; `/docs` only with `.docs(...)`. The page loads Scalar from jsDelivr and sets `referrer` to `no-referrer`. | Partial | Self-hosted docs assets, CSP guidance, production mode that refuses or warns when docs are enabled, optional auth for docs |
 
@@ -108,15 +113,31 @@ exists but gaps remain), **Planned** (not present; scheduled).
    signatures.
 6. New dependencies require a documented reason, license check, and audit.
 
-## 6. Known gaps in v0.1 (explicit risk acceptance)
+## 6. Known gaps (explicit risk acceptance)
 
-- **Not internet-ready:** missing CORS, CSRF, security headers, rate limits,
-  timeouts, host checks, and proxy handling. Use only behind a hardened proxy
-  or in local/development environments.
+- **Not internet-ready without an edge:** security headers, CORS, limits, rate
+  limiting, timeouts, and panic catching are in place, but there is no
+  authentication/authorization, CSRF protection, trusted-proxy handling, or
+  fail-closed production profile yet. Use only behind a hardened edge or in
+  local/development environments.
 - **No authentication or authorization enforcement.** Adding `security =
   "bearer"` to a route documents intent but protects nothing.
+- **CORS is not access control.** It only tells browsers when cross-origin
+  reads are allowed; non-browser clients ignore it, and server-side callers
+  remain governed by authentication and authorization (still absent).
+- **Trusted proxy data is ignored.** `X-Forwarded-For`, `Forwarded`, and
+  `X-Forwarded-Proto` are never used for rate-limit identity or HTTPS
+  detection. Behind a proxy, rate limiting keys on the proxy address, and HSTS
+  requires `assume_https(true)` plus a proxy the client cannot bypass.
+- **Rate limiter scope:** fixed-window, in-memory, per direct peer IP, process
+  local. It does not coordinate across instances, is not per-route or
+  per-account, and only bounds memory at 100,000 tracked keys. The lock is
+  poisoned-recovering rather than fail-closed, so a panic while holding it
+  logs and continues.
 - **Docs UI dependency:** the HTML page loads a script from jsDelivr. Operators
-  who enable docs should add a CSP or wait for self-hosted assets.
+  who enable docs should add a tailored CSP (the default CSP only sets
+  `frame-ancestors 'none'` and does not block scripts) or wait for self-hosted
+  assets.
 - **Derive limits:** only non-generic structs with named fields are supported;
   recursive types would recurse during schema generation/validation and are not
   rejected at compile time. `#[serde(flatten)]` is not reflected in schemas or
@@ -127,22 +148,28 @@ exists but gaps remain), **Planned** (not present; scheduled).
 - **Path parameter docs:** for struct path extractors, missing schema
   properties fall back to a generic string in OpenAPI while runtime extraction
   still follows Axum; tests must cover documented parameters.
-- **Body limit:** 2 MiB default applies to JSON extraction in v0.1; there is
-  no per-route override yet, and streaming multipart is not implemented.
+- **Body limit:** the configured body limit (2 MiB default) is global; there is
+  no per-route override yet, and streaming multipart is not implemented. The
+  limit is enforced by Axum's extractor body-limit layer.
 - **Request ID:** always server-generated. Legitimate upstream gateway IDs are
   not preserved yet.
-- **Panic safety:** handler panics are not normalized to Problem Details.
-- **No independent audit:** no external review has been performed.
+- **Fuzzing and DAST:** fuzz targets exist in `fuzz/` but timed nightly runs,
+  ZAP baseline automation, and an independent audit have not been performed.
 
 ## 7. Verification plan and evidence
 
-| Control area | Evidence in v0.1 | Next evidence |
+| Control area | Evidence (current working tree) | Next evidence |
 |---|---|---|
 | Error boundary | `crates/sefir/tests/framework.rs::internal_errors_do_not_leak_details_and_keep_their_status`; `examples/todo/tests/api.rs` Problem Details assertions | Fuzz inputs that trigger every rejection variant; snapshot error bodies |
-| Request ID trust | `crates/sefir/tests/framework.rs::client_supplied_request_ids_are_replaced` | Trusted-proxy configuration tests in v0.2 |
-| Validation ↔ schema parity | `crates/sefir/tests/framework.rs::openapi_schema_reflects_validation_rules_and_renames`; runtime validation matrix test | Property tests generating DTOs and comparing schema/runtime outcomes; compile-fail `trybuild` tests |
-| Body size limits | `crates/sefir/tests/framework.rs::oversized_json_bodies_are_rejected_with_413` | Per-route limit and compressed-body tests in v0.2 |
-| Memory safety | `#![forbid(unsafe_code)]` via workspace lints; `cargo geiger` in CI later | Miri only if an approved `unsafe` exception ever exists |
+| Panic boundary | `crates/sefir/tests/security.rs::panics_return_sanitized_problem_details_with_security_headers` | Fuzz-driven panic hunt; review of remaining `unwrap`/`expect` calls |
+| Request ID trust | `crates/sefir/tests/framework.rs::client_supplied_request_ids_are_replaced`; `tests/security.rs::default_headers_request_ids_and_fallbacks_apply_together` | Trusted-proxy configuration tests when proxy support lands |
+| Security headers / HSTS | `crates/sefir-security/src/lib.rs::tests::default_security_headers_are_added`, `hsts_is_only_emitted_for_https_requests` | Header audit against OWASP Secure Headers Project and a browser-facing example |
+| CORS | `crates/sefir-security/src/lib.rs::tests::cors_preflight_and_actual_requests_follow_the_allowlist`, `cors_wildcard_omits_credentials_and_echoes_star`; `crates/sefir/tests/security.rs::cors_preflight_and_actual_requests_work_through_app` | ZAP/browser preflight tests against `examples/secure-api` |
+| Limits, timeout, concurrency | `sefir-security` tests `oversized_uri_and_headers_are_rejected_with_problem_details`, `slow_handlers_time_out_with_503_and_security_headers`, `concurrency_cap_rejects_excess_in_flight_requests`; facade `body_limit_from_security_config_is_enforced` | Load tests, per-route limits, compressed-body tests if decompression is added |
+| Rate limiting | `sefir-security` unit tests for window reset/isolation/rounding; facade `security_builder_configures_hosts_rate_limit_and_headers`, `rate_limits_are_separate_for_different_peer_addresses` (including spoofed `X-Forwarded-For`) | Redis/shared limiter tests and Evalsha/concurrency checks |
+| Validation ↔ schema parity | `crates/sefir/tests/framework.rs::openapi_schema_reflects_validation_rules_and_renames`; runtime validation matrix test; `trybuild` UI tests for diagnostics | Property tests generating DTOs and comparing schema/runtime outcomes |
+| Body size limits | `crates/sefir/tests/framework.rs::oversized_json_bodies_are_rejected_with_413`; `tests/security.rs::body_limit_from_security_config_is_enforced` | Per-route limit tests |
+| Memory safety | `#![forbid(unsafe_code)]` via workspace lints | Miri only if an approved `unsafe` exception ever exists |
 | Dependency health | `cargo audit` and `cargo deny` in CI; `Cargo.lock` committed | SBOM, signed releases, trusted publishing before 1.0 |
 | Supply chain | Actions pinned to SHAs; read-only token; no long-lived publish tokens | SLSA provenance, dependency review, release signing |
 

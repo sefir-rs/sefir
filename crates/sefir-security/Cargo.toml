@@ -1,0 +1,27 @@
+[package]
+name = "sefir-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Security headers, host validation, limits and in-memory rate limiting for Sefir"
+documentation = "https://docs.rs/sefir-security"
+keywords = ["web", "security", "api", "rate-limit", "headers"]
+categories = ["web-programming::http-server"]
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+http.workspace = true
+sefir-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tower.workspace = true

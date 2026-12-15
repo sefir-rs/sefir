@@ -1,0 +1,229 @@
+//! Integration tests for the security middleware, panic boundary, and body
+//! limits through `App` and `TestClient`.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use sefir::prelude::*;
+use sefir::test::TestClient;
+use serde_json::{Value, json};
+
+#[get("/ping")]
+async fn ping() -> Json<&'static str> {
+    Json("pong")
+}
+
+#[post("/echo")]
+async fn echo(Json(input): Json<Value>) -> Json<Value> {
+    Json(json!({ "received": input }))
+}
+
+#[get("/panic")]
+async fn panics() -> Json<&'static str> {
+    panic!("super-secret panic payload postgres://admin:secret@db.internal/prod");
+}
+
+fn base_app() -> App {
+    App::new().routes(routes![ping, echo, panics])
+}
+
+fn peer(last: u8) -> SocketAddr {
+    SocketAddr::from(([203, 0, 113, last], 40000))
+}
+
+#[tokio::test]
+async fn default_headers_request_ids_and_fallbacks_apply_together() {
+    let client = TestClient::new(base_app());
+
+    let ok = client.get("/ping").send().await;
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(ok.header("x-frame-options"), Some("DENY"));
+    assert_eq!(ok.header("referrer-policy"), Some("no-referrer"));
+    assert_eq!(
+        ok.header("content-security-policy"),
+        Some("frame-ancestors 'none'")
+    );
+    assert_eq!(
+        ok.header("cross-origin-resource-policy"),
+        Some("same-origin")
+    );
+    assert!(ok.header("x-request-id").is_some());
+
+    let missing = client.get("/missing").send().await;
+    assert_eq!(missing.status(), 404);
+    assert_eq!(
+        missing.header("content-type"),
+        Some("application/problem+json")
+    );
+    assert_eq!(missing.header("x-content-type-options"), Some("nosniff"));
+    assert!(missing.header("x-request-id").is_some());
+}
+
+#[tokio::test]
+async fn panics_return_sanitized_problem_details_with_security_headers() {
+    let client = TestClient::new(base_app());
+
+    let response = client.get("/panic").send().await;
+    assert_eq!(response.status(), 500);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/problem+json")
+    );
+    assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+    assert!(response.header("x-request-id").is_some());
+
+    let body = response.text();
+    assert!(!body.contains("super-secret"));
+    assert!(!body.contains("postgres"));
+    assert!(!body.contains("db.internal"));
+    let problem = serde_json::from_str::<Value>(&body).expect("problem JSON");
+    assert_eq!(problem["code"], "internal_error");
+    assert_eq!(problem["detail"], "An unexpected error occurred.");
+}
+
+#[tokio::test]
+async fn security_builder_configures_hosts_rate_limit_and_headers() {
+    let security = Security::new()
+        .allowed_hosts(["api.example.com"])
+        .rate_limit(RateLimit::new(2, Duration::from_secs(60)));
+    let client = TestClient::new(base_app().security(security));
+
+    // Host validation rejects before consuming a rate-limit token.
+    let wrong_host = client
+        .get("/ping")
+        .header("host", "evil.example.net")
+        .send()
+        .await;
+    assert_eq!(wrong_host.status(), 400);
+    assert_eq!(wrong_host.json::<Value>()["code"], "invalid_host");
+    assert_eq!(wrong_host.header("x-frame-options"), Some("DENY"));
+
+    let first = client
+        .get("/ping")
+        .header("host", "api.example.com")
+        .send()
+        .await;
+    assert_eq!(first.status(), 200);
+    assert_eq!(first.header("x-ratelimit-limit"), Some("2"));
+    assert_eq!(first.header("x-ratelimit-remaining"), Some("1"));
+
+    let second = client
+        .post("/echo")
+        .header("host", "api.example.com")
+        .json(&json!({ "message": "hi" }))
+        .send()
+        .await;
+    assert_eq!(second.status(), 200);
+    assert_eq!(second.header("x-ratelimit-remaining"), Some("0"));
+
+    let third = client
+        .get("/ping")
+        .header("host", "api.example.com")
+        .send()
+        .await;
+    assert_eq!(third.status(), 429);
+    assert_eq!(third.header("x-content-type-options"), Some("nosniff"));
+    assert!(third.header("retry-after").is_some());
+    assert_eq!(third.json::<Value>()["code"], "rate_limited");
+}
+
+#[tokio::test]
+async fn rate_limits_are_separate_for_different_peer_addresses() {
+    let security = Security::new().rate_limit(RateLimit::new(1, Duration::from_secs(60)));
+    let client = TestClient::new(base_app().security(security));
+
+    let first = client.get("/ping").peer_addr(peer(1)).send().await;
+    assert_eq!(first.status(), 200);
+
+    let repeated = client.get("/ping").peer_addr(peer(1)).send().await;
+    assert_eq!(repeated.status(), 429);
+
+    let other_peer = client.get("/ping").peer_addr(peer(2)).send().await;
+    assert_eq!(other_peer.status(), 200);
+
+    // A spoofed forwarding header does not create a new bucket.
+    let spoofed = client
+        .get("/ping")
+        .peer_addr(peer(1))
+        .header("x-forwarded-for", "198.51.100.77")
+        .send()
+        .await;
+    assert_eq!(spoofed.status(), 429);
+}
+
+#[tokio::test]
+async fn cors_preflight_and_actual_requests_work_through_app() {
+    let cors = Cors::new()
+        .allow_origin("https://app.example.com")
+        .allow_methods(["GET", "POST"])
+        .allow_headers(["content-type"]);
+    let client = TestClient::new(base_app().security(Security::new().cors(cors)));
+
+    let preflight = client
+        .options("/echo")
+        .header("origin", "https://app.example.com")
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type")
+        .send()
+        .await;
+    assert_eq!(preflight.status(), 204);
+    assert_eq!(
+        preflight.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    assert_eq!(
+        preflight.header("access-control-allow-methods"),
+        Some("GET, POST")
+    );
+    assert_eq!(
+        preflight.header("access-control-allow-headers"),
+        Some("content-type")
+    );
+    assert!(preflight.header("x-request-id").is_some());
+    assert_eq!(preflight.header("x-content-type-options"), Some("nosniff"));
+
+    let actual = client
+        .post("/echo")
+        .header("origin", "https://app.example.com")
+        .json(&json!({}))
+        .send()
+        .await;
+    assert_eq!(actual.status(), 200);
+    assert_eq!(
+        actual.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    assert_eq!(actual.header("vary"), Some("Origin"));
+
+    let denied = client
+        .options("/echo")
+        .header("origin", "https://evil.example.net")
+        .header("access-control-request-method", "POST")
+        .send()
+        .await;
+    assert_eq!(denied.status(), 403);
+    assert_eq!(denied.json::<Value>()["code"], "cors_origin_denied");
+    assert_eq!(denied.header("x-content-type-options"), Some("nosniff"));
+}
+
+#[tokio::test]
+async fn body_limit_from_security_config_is_enforced() {
+    let client = TestClient::new(base_app().security(Security::new().max_body_bytes(16)));
+
+    let small = client.post("/echo").json(&json!({})).send().await;
+    assert_eq!(small.status(), 200);
+
+    let large = client
+        .post("/echo")
+        .json(&json!({ "message": "this body is definitely longer than sixteen bytes" }))
+        .send()
+        .await;
+    assert_eq!(large.status(), 413);
+    assert_eq!(
+        large.header("content-type"),
+        Some("application/problem+json")
+    );
+    assert_eq!(large.json::<Value>()["code"], "payload_too_large");
+    assert_eq!(large.header("x-content-type-options"), Some("nosniff"));
+}

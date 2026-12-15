@@ -26,7 +26,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Crate license files match the workspace root
         run: |
-          for crate in sefir sefir-core sefir-macros sefir-openapi; do
+          for crate in sefir sefir-core sefir-macros sefir-openapi sefir-security; do
             cmp LICENSE-MIT "crates/$crate/LICENSE-MIT"
             cmp LICENSE-APACHE "crates/$crate/LICENSE-APACHE"
           done

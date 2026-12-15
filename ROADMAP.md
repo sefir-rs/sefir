@@ -35,20 +35,33 @@ a phase ends when its gate is met, not when a calendar says so.
       against a temporary registry); register the GitHub organization and
       domain before the first real publish.
 
-## v0.2 — Security baseline and HTTP hardening
+## v0.2 — Security baseline and HTTP hardening (in progress)
 
-- Security headers, CSP defaults, and HSTS only on HTTPS requests.
-- Explicit-allowlist CORS; no wildcard with credentials.
-- CSRF protection for cookie-authenticated unsafe methods.
-- Host allowlist and trusted-proxy parsing that ignores spoofed
-  `Forwarded` / `X-Forwarded-*` headers.
-- Per-route body limits, decompression-bomb protection, header limits,
-  timeouts, concurrency caps, and in-memory rate limiting with Redis adapter.
-- Panic catching and normalized 500 responses.
-- `SafeHttpClient` with SSRF protections (scheme allowlist, private/metadata IP
-  blocking, DNS pinning, redirect re-validation, byte/time limits).
-- Fail-closed production profile and `Secret<T>` redaction.
-- Threat-model v2, ZAP baseline, nightly fuzzing, `cargo-deny` and policy gates.
+- [x] `sefir-security` middleware wired into `App::new()`.
+- [x] Security headers (CSP `frame-ancestors 'none'`, nosniff, frame denial,
+      referrer policy, permissions policy, COOP/CORP) and optional HSTS gated on
+      HTTPS detection (`assume_https(true)` behind a TLS terminator).
+- [x] Explicit-allowlist CORS; wildcard+credentials and wildcard request
+      headers are rejected at startup; preflight handled before handlers.
+- [x] URI, header-count, header-value, and body limits (2 MiB default), 30 s
+      request timeout, and optional concurrency cap.
+- [x] In-memory per-peer fixed-window rate limiting with `Retry-After` and
+      `X-RateLimit-*` headers; bounded key table; forwarding headers ignored.
+- [x] Host allowlist (exact match, including optional port).
+- [x] Panic catching and normalized sanitized `500` Problem Details.
+- [x] `cargo-deny` and dependency policy gates in local checks and CI.
+- [ ] CSRF protection for cookie-authenticated unsafe methods (pairs with the
+      auth/session work in v0.3).
+- [ ] Trusted-proxy parsing for `Forwarded` / `X-Forwarded-*` with explicit
+      CIDR allowlists and spoofing tests; configure client-IP use and HSTS
+      from trusted forwarding data.
+- [ ] Per-route body limits, Redis/shared rate-limit storage, and
+      decompression-bomb protection if/when request decompression is added.
+- [ ] `SafeHttpClient` with SSRF protections (scheme allowlist, private/metadata
+      IP blocking, DNS pinning, redirect re-validation, byte/time limits).
+- [ ] Fail-closed production profile and `Secret<T>` redaction.
+- [ ] Threat-model v2, ZAP baseline, timed nightly fuzz runs, and an example
+      showing the full security policy.
 
 **Gate:** HTTP-boundary, CORS/CSRF, limit, SSRF, and redaction attack suites
 pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.

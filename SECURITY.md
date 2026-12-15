@@ -47,7 +47,8 @@ protect users; such changes are called out in the advisory and changelog.
 
 | Version | Supported |
 |---|---|
-| `0.1.x` (experimental) | Current development line; best effort |
+| `0.2.x` (development, not yet published) | Current development line; best effort |
+| `0.1.x` (experimental) | Local bootstrap only; no public release yet |
 | `< 0.1` | No |
 
 A formal support-window policy will be published with 1.0.
@@ -57,20 +58,36 @@ A formal support-window policy will be published with 1.0.
 The project is built in layers; see [the threat model](docs/security/threat-model.md)
 for controls, status, and known gaps.
 
-Currently implemented in v0.1:
+Currently implemented across the v0.1 core and the v0.2 security baseline
+(local working tree, unreleased):
 
 - **Memory safety:** all workspace crates forbid `unsafe` code
   (`#![forbid(unsafe_code)]`). HTTP parsing and async I/O come from Tokio,
   Hyper, Tower, and Axum rather than bespoke implementations.
-- **Panic-free error boundary:** `ApiError::internal_from` logs the real error
-  and returns a generic message. Client-facing Problem Details never include
-  internal error text, SQL, or paths from those errors.
-- **Input rejection:** JSON, query, and path extraction failures return
-  `application/problem+json`; content-type and size failures map to `415` and
-  `413`. Axum's default request body limit applies to JSON extraction.
-- **Derived validation:** `Validated<Json<T>>` and `Validated<Query<T>>` run
-  validation before the handler. Validation limits the length of strings and
-  collections and the numeric range of values, and produces stable error codes.
+- **Panic and error boundary:** `ApiError::internal_from` logs the real error
+  and returns a generic message. Handler panics are caught and converted to a
+  sanitized `500` Problem Details response. Internal error text, SQL, and paths
+  never reach clients.
+- **Security headers by default:** `sefir-security` adds CSP
+  `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive
+  `Permissions-Policy`, and COOP/CORP `same-origin` to every response that
+  passes through the middleware, including errors and caught panics. HSTS is
+  available and emitted only for requests considered HTTPS
+  (`assume_https(true)` behind a trusted TLS proxy).
+- **Request limits:** request URI (8 KiB), header count (100), header value
+  size (8 KiB), body size (2 MiB via Axum's body-limit layer, matching the
+  `Json` extractor), and a 30-second handler timeout are enabled by default.
+  Optional concurrency and per-peer in-memory rate limits return Problem
+  Details with `Retry-After` and `X-RateLimit-*` headers.
+- **Host allowlist and CORS:** host allowlists are opt-in and exact-match.
+  CORS is deny-by-default with explicit origin/method/header allowlists;
+  wildcard origin with credentials and wildcard request headers are rejected at
+  configuration time, and preflight failures return `403` Problem Details.
+- **Input validation and errors:** JSON, query, and path extraction failures
+  return `application/problem+json`; content-type and size failures map to
+  `415` and `413`. Derived validation limits string/collection lengths and
+  numeric ranges with stable error codes.
 - **Correlation IDs:** client-supplied `x-request-id` headers are stripped and
   replaced with a fresh UUID, so callers cannot spoof correlation IDs or inject
   content into request logs through that header.
@@ -78,32 +95,40 @@ Currently implemented in v0.1:
   called. Unknown routes and methods return Problem Details.
 - **Dependency hygiene:** CI runs `cargo audit`, `cargo deny`, and secret
   scanning; dependencies are locked for CI.
-- **No hidden crypto:** v0.1 does not implement authentication or cryptography.
-  When those modules arrive they will use established crates (for example
-  Argon2id via the `argon2` crate and TLS via `rustls`), never custom
-  cryptographic primitives.
+- **No hidden crypto:** the project does not implement authentication or
+  cryptography yet. When those modules arrive they will use established crates
+  (for example Argon2id via the `argon2` crate and TLS via `rustls`), never
+  custom cryptographic primitives.
 
-## Known limitations (v0.1)
+## Known limitations (pre-1.0)
 
-These are not hypothetical; do not treat a v0.1 application as internet-facing
-hardened software:
+These are not hypothetical; do not treat a current Sefir application as
+internet-facing hardened software:
 
 - No authentication or authorization enforcement. The `security = "bearer"`
   route option only adds declarative metadata to OpenAPI.
-- No built-in CORS, CSRF, security headers, host validation, trusted-proxy
-  handling, rate limiting, handler timeouts, or per-route body limits.
-- No built-in HTTPS/TLS termination or HSTS. Terminate TLS at a properly
-  configured reverse proxy and set security headers there until v0.2.
-- No panic-catching layer; a panicking handler can drop its connection without
-  a normalized Problem Details response.
+- No CSRF protection yet. No cookie-authenticated sessions exist in the
+  framework either; CSRF defenses will land with the auth/session work.
+- No trusted-proxy support. `X-Forwarded-For`, `Forwarded`, and
+  `X-Forwarded-Proto` are ignored for peer identity and HTTPS detection, which
+  prevents spoofing but means rate limits see the proxy's address and HSTS
+  needs `assume_https(true)` behind a TLS proxy.
+- No per-route body limits, shared/Redis rate-limit storage, or production
+  profile that refuses weak configuration. There is no request decompression,
+  so compressed-body attacks are not yet a reachable path.
+- No `SafeHttpClient`/SSRF helper yet; outbound requests are the application's
+  responsibility.
+- No built-in TLS termination. Terminate TLS at a properly configured reverse
+  proxy and use `assume_https(true)` for HSTS.
 - The interactive docs page loads the Scalar bundle from jsDelivr. It is
-  opt-in, and exposing it can leak your API surface. Self-hosted docs and CSP
-  guidance are planned.
+  opt-in, and exposing it can leak your API surface. Self-hosted docs guidance
+  is planned.
 - Email validation is a structural ASCII check, not deliverability or full
   RFC 5322 validation.
-- `Validate` and `Schema` derives do not yet support generic or recursive DTOs.
-- `X-Forwarded-For` and similar headers are not interpreted; never rely on
-  client IPs for access decisions in v0.1.
+- `Validate` and `Schema` derives do not yet support generic or recursive DTOs
+  or `#[serde(flatten)]`.
+- Fuzz harnesses are committed but have not yet been run in CI; ZAP baseline
+  automation and an independent audit are still pending.
 
 ## Supply chain and release security
 

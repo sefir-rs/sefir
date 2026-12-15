@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::response::{IntoResponse, Response};
 #[cfg(feature = "openapi")]
 use axum::routing::get;
 #[cfg(feature = "openapi")]
@@ -10,9 +12,11 @@ use sefir_core::{ApiError, RouteEntry, SefirState};
 use sefir_openapi::docs_html;
 #[cfg(feature = "openapi")]
 use sefir_openapi::{OpenApiConfig, build_document};
+use sefir_security::Security;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tower_http::ServiceBuilderExt;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::request_id::MakeRequestUuid;
 use tower_http::trace::TraceLayer;
 
@@ -52,6 +56,7 @@ use tower_http::trace::TraceLayer;
 pub struct App {
     router: Router<SefirState>,
     state: SefirState,
+    security: Security,
     #[cfg(feature = "openapi")]
     specs: Vec<RouteSpec>,
     #[cfg(feature = "openapi")]
@@ -75,6 +80,7 @@ impl App {
         Self {
             router: Router::<SefirState>::new(),
             state: SefirState::new(),
+            security: Security::default(),
             #[cfg(feature = "openapi")]
             specs: Vec::new(),
             #[cfg(feature = "openapi")]
@@ -97,6 +103,18 @@ impl App {
         T: Clone + Send + Sync + 'static,
     {
         self.state.insert(value);
+        self
+    }
+
+    /// Replaces the HTTP security policy.
+    ///
+    /// `App::new()` starts with [`Security::default`]: security headers, URI
+    /// and header limits, a 2 MiB body limit, a 30-second request timeout, and
+    /// panic catching. Scheduling, rate limiting, host allowlists, HSTS and
+    /// stricter limits are opt-in through [`Security`].
+    #[must_use]
+    pub fn security(mut self, security: Security) -> Self {
+        self.security = security;
         self
     }
 
@@ -201,11 +219,23 @@ impl App {
             .fallback(not_found_fallback)
             .method_not_allowed_fallback(method_not_allowed_fallback);
 
+        let body_limit = self.security.max_body_bytes_limit();
+        let security_layer =
+            axum::middleware::from_fn_with_state(self.security, sefir_security::middleware);
+
+        // ServiceBuilder applies layers outermost-first. Incoming requests pass
+        // through request-ID replacement, tracing, security checks, panic
+        // catching, and body limiting before reaching a handler. Responses walk
+        // back out, so security headers and request IDs are present even on
+        // middleware-generated errors and caught panics.
         let layers = ServiceBuilder::new()
             .layer(axum::middleware::from_fn(strip_untrusted_request_id))
             .set_x_request_id(MakeRequestUuid)
             .layer(TraceLayer::new_for_http())
-            .propagate_x_request_id();
+            .propagate_x_request_id()
+            .layer(security_layer)
+            .layer(CatchPanicLayer::custom(handle_panic))
+            .layer(DefaultBodyLimit::max(body_limit));
 
         router.layer(layers).with_state(self.state)
     }
@@ -225,10 +255,26 @@ impl App {
     pub async fn serve_listener(self, listener: TcpListener) -> std::io::Result<()> {
         let address = listener.local_addr().ok();
         tracing::info!(?address, "Sefir server listening");
-        axum::serve(listener, self.into_router())
-            .with_graceful_shutdown(shutdown_signal())
-            .await
+        axum::serve(
+            listener,
+            self.into_router()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal())
+        .await
     }
+}
+
+fn handle_panic(payload: Box<dyn std::any::Any + Send>) -> Response {
+    let message = if let Some(message) = payload.downcast_ref::<&'static str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    };
+    tracing::error!(panic = %message, "handler panicked; returning sanitized 500 response");
+    ApiError::internal("An unexpected error occurred.").into_response()
 }
 
 /// Removes client-supplied request IDs so they cannot spoof correlation IDs or

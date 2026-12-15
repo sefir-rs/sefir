@@ -1,7 +1,10 @@
 //! In-memory test client for exercising an [`App`] without opening a socket.
 
+use std::net::SocketAddr;
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -61,6 +64,7 @@ impl TestClient {
             path: path.to_owned(),
             headers: HeaderMap::new(),
             body: Vec::new(),
+            peer_addr: None,
         }
     }
 
@@ -93,6 +97,12 @@ impl TestClient {
     pub fn delete(&self, path: &str) -> TestRequest<'_> {
         self.request(Method::DELETE, path)
     }
+
+    /// Starts an `OPTIONS` request, useful for CORS preflight tests.
+    #[must_use]
+    pub fn options(&self, path: &str) -> TestRequest<'_> {
+        self.request(Method::OPTIONS, path)
+    }
 }
 
 /// A request being assembled for the [`TestClient`].
@@ -102,6 +112,7 @@ pub struct TestRequest<'a> {
     path: String,
     headers: HeaderMap,
     body: Vec<u8>,
+    peer_addr: Option<SocketAddr>,
 }
 
 impl TestRequest<'_> {
@@ -144,6 +155,17 @@ impl TestRequest<'_> {
         self
     }
 
+    /// Simulates the direct peer address of the client.
+    ///
+    /// The security middleware uses this for per-peer rate limiting. Without
+    /// it, requests are treated as having no peer address and share one
+    /// fallback bucket. Forwarded headers are never used to derive the peer.
+    #[must_use]
+    pub fn peer_addr(mut self, addr: SocketAddr) -> Self {
+        self.peer_addr = Some(addr);
+        self
+    }
+
     /// Dispatches the request and returns the response.
     ///
     /// # Panics
@@ -155,9 +177,12 @@ impl TestRequest<'_> {
         if let Some(headers) = builder.headers_mut() {
             headers.extend(self.headers);
         }
-        let request = builder.body(Body::from(self.body)).unwrap_or_else(|error| {
+        let mut request = builder.body(Body::from(self.body)).unwrap_or_else(|error| {
             panic!("failed to build test request for `{}`: {error}", self.path)
         });
+        if let Some(peer_addr) = self.peer_addr {
+            request.extensions_mut().insert(ConnectInfo(peer_addr));
+        }
         let response = self
             .client
             .router

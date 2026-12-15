@@ -31,6 +31,7 @@ cargo audit
 | `crates/sefir-core` | Extractors, errors, validation, schemas, route metadata |
 | `crates/sefir-macros` | Route attribute macros, `Validate` and `Schema` derives |
 | `crates/sefir-openapi` | OpenAPI 3.1 document builder and docs page |
+| `crates/sefir-security` | Security headers, CORS, host allowlist, limits, timeouts, concurrency cap, in-memory rate limiting |
 | `examples/` | Runnable examples that double as integration tests |
 | `docs/adr/` | Architecture and policy decisions |
 | `docs/security/` | Threat model and security notes |

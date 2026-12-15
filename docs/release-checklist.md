@@ -57,8 +57,9 @@ registry). Publish in dependency order:
 
 1. `sefir-core`
 2. `sefir-macros`
-3. `sefir-openapi`
-4. `sefir`
+3. `sefir-security`
+4. `sefir-openapi`
+5. `sefir`
 
 For each crate before publishing:
 
@@ -68,6 +69,8 @@ cargo publish -p sefir-core --locked
 # wait until the new version is visible in the crates.io index
 cargo publish -p sefir-macros --dry-run --locked
 cargo publish -p sefir-macros --locked
+cargo publish -p sefir-security --dry-run --locked
+cargo publish -p sefir-security --locked
 cargo publish -p sefir-openapi --dry-run --locked
 cargo publish -p sefir-openapi --locked
 cargo publish -p sefir --dry-run --locked

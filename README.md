@@ -6,10 +6,12 @@ Sefir (Turkish for *envoy* or *messenger*) is an open-source web API framework
 that pairs attribute-based route definitions and automatic OpenAPI 3.1 docs
 with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 
-> **Project status: v0.1.0, experimental core.** The API is unstable and the
-> project has **not** been independently audited. Authentication, CORS/CSRF,
-> rate limiting, and production hardening modules are scheduled for v0.2 and
-> v0.3. Do not expose a Sefir app directly to the public internet yet. See
+> **Project status: pre-1.0, experimental.** The API is unstable and the
+> project has **not** been independently audited. The v0.2 HTTP security
+> baseline is partly in place (security headers, CORS, limits, timeouts,
+> rate limiting, panic catching), but authentication, CSRF, trusted-proxy
+> handling, and the fail-closed production profile are still missing. Do not
+> expose a Sefir app directly to the public internet yet. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
 ## Why Sefir?
@@ -24,9 +26,10 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
   `Path<T>`, and `State<T>` reject bad input with consistent Problem Details.
 - **Safe error boundary.** Errors use `application/problem+json`; unexpected
   errors are logged server-side and return a generic message to clients.
-- **Secure defaults from day one.** Fresh request IDs replace client-supplied
-  ones, docs are opt-in, unexpected input fields are easy to reject, and the
-  core crates forbid `unsafe` code.
+- **Secure defaults from day one.** Security headers, URI/header/body limits,
+  request timeouts, panic catching, and fresh request IDs are on by default.
+  CORS is an explicit allowlist, rate limiting is per direct peer, docs are
+  opt-in, and workspace crates forbid `unsafe` code.
 - **Modular by design.** The core stays small; official security, auth, data,
   observability, and CLI crates arrive as separately versioned pieces.
 
@@ -116,7 +119,8 @@ cargo run -p sefir-example-todo
 | Validation | `#[derive(Validate)]` with `length(min, max)`, `range(min, max)`, `email`, and `skip`; nested structs, `Option<T>`, and `Vec<T>` validation; paths follow serialized field names |
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
-| Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
+| Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limits; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), per-peer in-memory rate limiting with `Retry-After`/`X-RateLimit-*`, concurrency cap, HSTS behind `assume_https(true)` |
+| Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
 | Features | `openapi` (default) and `docs` (default, requires `openapi`). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
 | Examples | `examples/hello` and `examples/todo`, with end-to-end tests for CRUD, validation, error mapping, OpenAPI, and docs |
@@ -146,9 +150,12 @@ return another status (such as `204 No Content`) keep their own status.
 
 These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 
-- Security middleware: security headers, CORS, CSRF, host allowlists, trusted
-  proxies, per-route body limits, timeouts, rate limiting, compression-bomb
-  protection, and panic catching.
+- Remaining v0.2 work: CSRF protection, trusted-proxy parsing (forwarded
+  headers are currently ignored, so client IPs and HTTPS detection do not
+  trust proxies), per-route body limits, Redis/shared rate-limit storage,
+  `SafeHttpClient` with SSRF protections, `Secret<T>` redaction, and the
+  fail-closed production profile. Request decompression is not implemented, so
+  there is no compressed-body path yet.
 - `sefir-auth`: Argon2id passwords, JWT/JWKS, sessions, API keys, OAuth2/OIDC,
   RBAC/ABAC, and audit events. `security = "bearer"` currently only documents
   the requirement in OpenAPI; it does **not** enforce authentication.
@@ -169,6 +176,48 @@ optional fields are documented with `anyOf` and `null`; the docs page loads
 Scalar from a CDN; and docs routes have no access control of their own, so
 exposing them is an explicit developer choice.
 
+## Security baseline
+
+`App::new()` already applies [`Security::default()`](crates/sefir-security/src/lib.rs):
+security headers, URI/header/body limits, a 30-second timeout, and panic
+catching. Harden for a real deployment with an explicit policy:
+
+```rust
+use std::time::Duration;
+use sefir::prelude::*;
+
+let security = Security::new()
+    .allowed_hosts(["api.example.com"])
+    .cors(
+        Cors::new()
+            .allow_origin("https://app.example.com")
+            .allow_methods(["GET", "POST"])
+            .allow_headers(["authorization", "content-type"]),
+    )
+    .max_body_bytes(256 * 1024)
+    .max_concurrency(1_024)
+    .request_timeout(Duration::from_secs(15))
+    .rate_limit(RateLimit::new(600, Duration::from_secs(60)));
+
+let app = App::new().security(security).routes(routes![/* ... */]);
+```
+
+Important properties of this first security slice:
+
+- Rejections are RFC 9457 Problem Details (`invalid_host`, `rate_limited`,
+  `overloaded`, `request_timeout`, `uri_too_long`, `headers_too_large`,
+  `cors_origin_denied`, `cors_method_denied`, `cors_headers_denied`).
+- Security headers are applied to successes, framework errors, middleware
+  rejections, and caught panics.
+- Rate limiting uses the direct peer address only; `X-Forwarded-For` and
+  similar headers are ignored, so clients cannot rotate spoofed headers to
+  bypass limits. In-memory buckets are process-local and bounded.
+- CORS is deny-by-default; wildcard origin and credentials cannot be combined
+  (the builder panics at startup), and wildcard request headers are rejected.
+- HSTS is emitted only when the middleware considers the request HTTPS
+  (`assume_https(true)` for a trusted TLS-terminating proxy). Forwarded headers
+  are not trusted for HTTPS detection in this version.
+
 ## Workspace layout
 
 ```text
@@ -177,6 +226,7 @@ crates/
   sefir-core/     extractors, errors, validation, schemas, route metadata
   sefir-macros/   route attributes and Validate/Schema derives
   sefir-openapi/  OpenAPI 3.1 document builder and docs HTML
+  sefir-security/ security headers, CORS, host checks, limits, rate limiting
 examples/
   hello/          minimal validated endpoint
   todo/           in-memory CRUD with end-to-end tests
