@@ -24,6 +24,24 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup component add rustfmt
       - run: cargo fmt --all -- --check
+      - name: Crate license files match the workspace root
+        run: |
+          for crate in sefir sefir-core sefir-macros sefir-openapi; do
+            cmp LICENSE-MIT "crates/$crate/LICENSE-MIT"
+            cmp LICENSE-APACHE "crates/$crate/LICENSE-APACHE"
+          done
+
+  features:
+    name: Feature matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Check without default features
+        run: cargo check -p sefir --no-default-features --lib --tests --locked
+      - name: Check with openapi but without docs
+        run: cargo check -p sefir --no-default-features --features openapi --lib --tests --locked
+      - name: Minimal runtime test
+        run: cargo test -p sefir --no-default-features --test minimal --locked
 
   clippy:
     name: Clippy

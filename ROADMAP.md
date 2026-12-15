@@ -16,13 +16,24 @@ a phase ends when its gate is met, not when a calendar says so.
 - [x] Automatic OpenAPI 3.1 and opt-in Scalar docs page.
 - [x] Request IDs, tracing layer, graceful shutdown, in-memory test client.
 - [x] `examples/hello` and `examples/todo` with end-to-end tests.
+- [x] Compile-fail tests for route/validation macros (`trybuild`), passing on
+      stable and MSRV 1.89.
+- [x] Feature flags: `openapi` (default) and `docs` (default). Without
+      `openapi`, `sefir-openapi` is not compiled and DTOs need no `Schema`
+      derive in route handlers.
+- [x] Fuzz target sources for email validation, JSON validation, and route
+      parameter metadata (`fuzz/`).
+- [x] Release checklist and in-memory router benchmark baseline
+      (`docs/benchmarks/v0.1-in-memory.md`).
+- [x] `cargo publish --dry-run` for `sefir-core` and `sefir-macros`, including
+      license files in the packages.
 
 **Still to close before calling v0.1 complete:**
 
-- [ ] Compile-fail tests for route/validation macros (`trybuild`).
-- [ ] Optional feature flags so OpenAPI/docs code can be excluded.
-- [ ] A fuzz harness for JSON/query/path validation and URL handling.
-- [ ] Publish dry-run and release checklist; benchmark baseline.
+- [ ] Run the fuzz targets under `cargo fuzz` and wire a timed nightly job.
+- [ ] Dry-run `sefir-openapi` and `sefir` after lower crates are published (or
+      against a temporary registry); register the GitHub organization and
+      domain before the first real publish.
 
 ## v0.2 — Security baseline and HTTP hardening
 

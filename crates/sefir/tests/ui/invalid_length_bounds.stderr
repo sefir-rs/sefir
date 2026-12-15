@@ -1,0 +1,7 @@
+error: `length(min = ...)` cannot be greater than `length(max = ...)`
+ --> tests/ui/invalid_length_bounds.rs:4:23
+  |
+4 | #[derive(Deserialize, Validate)]
+  |                       ^^^^^^^^
+  |
+  = note: this error originates in the derive macro `Validate` (in Nightly builds, run with -Z macro-backtrace for more info)

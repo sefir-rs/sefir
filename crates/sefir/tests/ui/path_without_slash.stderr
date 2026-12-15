@@ -1,0 +1,5 @@
+error: route paths must start with `/`, for example `"/users/{id}"`
+ --> tests/ui/path_without_slash.rs:3:7
+  |
+3 | #[get("users")]
+  |       ^^^^^^^

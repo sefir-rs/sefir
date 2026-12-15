@@ -18,6 +18,12 @@ workspace = true
 [lib]
 proc-macro = true
 
+[features]
+# Emission of schema calls for OpenAPI metadata is controlled by the facade's
+# `openapi` feature. The macros crate is normally used through `sefir`.
+default = []
+openapi = []
+
 [dependencies]
 proc-macro2 = "1"
 quote.workspace = true

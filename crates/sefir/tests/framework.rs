@@ -1,4 +1,5 @@
 //! Framework-level tests for validation, schemas, status handling, and errors.
+#![cfg(feature = "openapi")]
 
 use sefir::prelude::*;
 use sefir::test::TestClient;

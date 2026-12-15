@@ -76,6 +76,7 @@ pub mod test {
 #[doc(hidden)]
 pub mod __private {
     pub use sefir_core as core;
+    #[cfg(feature = "openapi")]
     pub use sefir_openapi as openapi;
 }
 

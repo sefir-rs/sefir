@@ -1,0 +1,5 @@
+error: `range` validation requires a numeric type or Option of one
+ --> tests/ui/range_on_string.rs:7:11
+  |
+7 |     name: String,
+  |           ^^^^^^

@@ -1,0 +1,5 @@
+error: `length` validation requires a String, Vec, or Option of one of those types
+ --> tests/ui/length_on_number.rs:7:10
+  |
+7 |     age: u32,
+  |          ^^^

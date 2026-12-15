@@ -1,0 +1,5 @@
+error: Sefir route handlers must be `async fn`
+ --> tests/ui/non_async_handler.rs:4:1
+  |
+4 | fn sync_handler() -> Json<&'static str> {
+  | ^^

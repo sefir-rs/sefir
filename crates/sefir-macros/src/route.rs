@@ -336,38 +336,43 @@ fn expand(method: RouteMethod, attr: TokenStream, item: TokenStream) -> syn::Res
     for scheme in &options.security {
         steps.push(quote! { __sefir_spec = __sefir_spec.security(#scheme); });
     }
-    if let Some(path_ty) = &docs.path_params {
-        steps.push(quote! {
-            __sefir_spec = __sefir_spec.add_path_params(
-                <#path_ty as ::sefir::__private::core::Schema>::schema(),
-            );
-        });
-    }
-    if let Some(query_ty) = &docs.query_params {
-        steps.push(quote! {
-            __sefir_spec = __sefir_spec.add_query_params(
-                <#query_ty as ::sefir::__private::core::Schema>::schema(),
-            );
-        });
-    }
-    if let Some(body_ty) = body_type {
-        steps.push(quote! {
-            __sefir_spec = __sefir_spec.with_json_body(
-                <#body_ty as ::sefir::__private::core::Schema>::schema(),
-            );
-        });
-    }
-    if let Some(response_ty) = response_type {
-        steps.push(quote! {
-            __sefir_spec = __sefir_spec.with_json_response(
-                #status_literal,
-                <#response_ty as ::sefir::__private::core::Schema>::schema(),
-            );
-        });
-    } else {
-        steps.push(quote! {
-            __sefir_spec = __sefir_spec.with_empty_response(#status_literal);
-        });
+    // Schema generation is skipped when the facade is built without the
+    // `openapi` feature. In that mode DTOs do not need to implement `Schema`
+    // and no OpenAPI metadata is collected.
+    if cfg!(feature = "openapi") {
+        if let Some(path_ty) = &docs.path_params {
+            steps.push(quote! {
+                __sefir_spec = __sefir_spec.add_path_params(
+                    <#path_ty as ::sefir::__private::core::Schema>::schema(),
+                );
+            });
+        }
+        if let Some(query_ty) = &docs.query_params {
+            steps.push(quote! {
+                __sefir_spec = __sefir_spec.add_query_params(
+                    <#query_ty as ::sefir::__private::core::Schema>::schema(),
+                );
+            });
+        }
+        if let Some(body_ty) = body_type {
+            steps.push(quote! {
+                __sefir_spec = __sefir_spec.with_json_body(
+                    <#body_ty as ::sefir::__private::core::Schema>::schema(),
+                );
+            });
+        }
+        if let Some(response_ty) = response_type {
+            steps.push(quote! {
+                __sefir_spec = __sefir_spec.with_json_response(
+                    #status_literal,
+                    <#response_ty as ::sefir::__private::core::Schema>::schema(),
+                );
+            });
+        } else {
+            steps.push(quote! {
+                __sefir_spec = __sefir_spec.with_empty_response(#status_literal);
+            });
+        }
     }
 
     let module_doc = quote! {

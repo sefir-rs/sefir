@@ -16,12 +16,21 @@ categories = ["web-programming::http-server"]
 [lints]
 workspace = true
 
+[features]
+default = ["openapi", "docs"]
+# Generate route metadata (schemas, parameters, bodies, responses) in the route
+# macros and expose `App::openapi(...)`. Without it, `sefir-openapi` is not
+# compiled and handlers do not need their DTOs to derive `Schema`.
+openapi = ["dep:sefir-openapi", "sefir-macros/openapi"]
+# Serve the interactive docs page via `App::docs(...)`. Requires `openapi`.
+docs = ["openapi"]
+
 [dependencies]
 axum.workspace = true
 http.workspace = true
 sefir-core.workspace = true
 sefir-macros.workspace = true
-sefir-openapi.workspace = true
+sefir-openapi = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -29,4 +38,12 @@ tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+trybuild.workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false
 

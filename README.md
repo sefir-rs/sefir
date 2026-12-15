@@ -117,8 +117,26 @@ cargo run -p sefir-example-todo
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
-| Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket |
+| Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
+| Features | `openapi` (default) and `docs` (default, requires `openapi`). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
 | Examples | `examples/hello` and `examples/todo`, with end-to-end tests for CRUD, validation, error mapping, OpenAPI, and docs |
+| Hardening groundwork | Fuzz target sources in `fuzz/`, Criterion in-memory baseline in `docs/benchmarks/v0.1-in-memory.md`, release checklist in `docs/release-checklist.md` |
+
+### Cargo features
+
+```toml
+# Keep default features for automatic validation errors and OpenAPI docs.
+sefir = "0.1"
+
+# Or drop OpenAPI/docs generation entirely:
+sefir = { version = "0.1", default-features = false }
+```
+
+With `default-features = false`, `App::openapi` and `App::docs` do not exist;
+`routes![...]` still works, `status = ...` still applies, and OpenAPI schema
+generation (including the `Schema` bound on extractor DTOs) is omitted at macro
+expansion time. Use `features = ["openapi"]` to keep the JSON spec without the
+interactive docs page.
 
 Status codes from route attributes apply to handlers that return `200 OK`
 (the normal `Json<T>` case). Error responses and handlers that explicitly
@@ -138,8 +156,9 @@ These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
   and ETag helpers; Redis adapters.
 - `sefir-observe`: Prometheus/OpenTelemetry metrics and health endpoints.
 - CLI (`new`, `dev`, `routes`, `openapi`, `doctor`, `keygen`), templates,
-  fuzzing harnesses, benchmarks, and the mdBook guide.
-- Feature flags for optional modules and compile-fail (`trybuild`) suites.
+  nightly fuzz jobs, network benchmarks, and the mdBook guide.
+- First real crates.io publication (the GitHub organization, domain, trusted
+  publishing, and dependent-crate dry runs are still pending).
 - Independent security review before 1.0.
 
 Known v0.1 limitations are listed in

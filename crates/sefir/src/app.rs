@@ -1,9 +1,15 @@
 use std::net::SocketAddr;
 
 use axum::Router;
+#[cfg(feature = "openapi")]
 use axum::routing::get;
-use sefir_core::{ApiError, RouteEntry, RouteSpec, SefirState};
-use sefir_openapi::{OpenApiConfig, build_document, docs_html};
+#[cfg(feature = "openapi")]
+use sefir_core::RouteSpec;
+use sefir_core::{ApiError, RouteEntry, SefirState};
+#[cfg(feature = "docs")]
+use sefir_openapi::docs_html;
+#[cfg(feature = "openapi")]
+use sefir_openapi::{OpenApiConfig, build_document};
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tower_http::ServiceBuilderExt;
@@ -46,9 +52,13 @@ use tower_http::trace::TraceLayer;
 pub struct App {
     router: Router<SefirState>,
     state: SefirState,
+    #[cfg(feature = "openapi")]
     specs: Vec<RouteSpec>,
+    #[cfg(feature = "openapi")]
     openapi: Option<(String, String)>,
+    #[cfg(feature = "openapi")]
     openapi_description: Option<String>,
+    #[cfg(feature = "docs")]
     docs_path: Option<String>,
 }
 
@@ -65,9 +75,13 @@ impl App {
         Self {
             router: Router::<SefirState>::new(),
             state: SefirState::new(),
+            #[cfg(feature = "openapi")]
             specs: Vec::new(),
+            #[cfg(feature = "openapi")]
             openapi: None,
+            #[cfg(feature = "openapi")]
             openapi_description: None,
+            #[cfg(feature = "docs")]
             docs_path: None,
         }
     }
@@ -90,9 +104,10 @@ impl App {
     #[must_use]
     pub fn route(mut self, entry: RouteEntry) -> Self {
         let router = std::mem::take(&mut self.router);
-        let (router, spec) = entry.register(router);
+        let (router, _spec) = entry.register(router);
         self.router = router;
-        self.specs.push(spec);
+        #[cfg(feature = "openapi")]
+        self.specs.push(_spec);
         self
     }
 
@@ -104,9 +119,10 @@ impl App {
     {
         for entry in routes {
             let router = std::mem::take(&mut self.router);
-            let (router, spec) = entry.register(router);
+            let (router, _spec) = entry.register(router);
             self.router = router;
-            self.specs.push(spec);
+            #[cfg(feature = "openapi")]
+            self.specs.push(_spec);
         }
         self
     }
@@ -114,7 +130,9 @@ impl App {
     /// Enables OpenAPI 3.1 generation with the given title and version.
     ///
     /// The JSON document is served at `/openapi.json`; the interactive docs
-    /// page is opt-in through [`App::docs`].
+    /// page is opt-in through [`App::docs`]. Available only with the `openapi`
+    /// feature (enabled by default).
+    #[cfg(feature = "openapi")]
     #[must_use]
     pub fn openapi(mut self, title: impl Into<String>, version: impl Into<String>) -> Self {
         self.openapi = Some((title.into(), version.into()));
@@ -122,6 +140,9 @@ impl App {
     }
 
     /// Sets the description used in the OpenAPI `info` object.
+    ///
+    /// Available only with the `openapi` feature (enabled by default).
+    #[cfg(feature = "openapi")]
     #[must_use]
     pub fn openapi_description(mut self, description: impl Into<String>) -> Self {
         self.openapi_description = Some(description.into());
@@ -132,7 +153,9 @@ impl App {
     ///
     /// This method does not panic when called without [`App::openapi`]; in that
     /// case no docs routes are added. Enable docs only where exposing your API
-    /// surface is intended, and prefer disabling them in production.
+    /// surface is intended, and prefer disabling them in production. Available
+    /// only with the `docs` feature (enabled by default, requires `openapi`).
+    #[cfg(feature = "docs")]
     #[must_use]
     pub fn docs(mut self, path: impl Into<String>) -> Self {
         self.docs_path = Some(path.into());
@@ -144,9 +167,11 @@ impl App {
     /// This is an escape hatch for embedding Sefir in an existing Axum/Tower
     /// stack. It applies request ID generation and propagation, tracing, and
     /// Problem Details fallbacks for unknown routes and methods.
+    #[allow(unused_mut)]
     pub fn into_router(mut self) -> Router {
         let mut router = self.router;
 
+        #[cfg(feature = "openapi")]
         if let Some((title, version)) = self.openapi.take() {
             let mut config = OpenApiConfig::new(title, version);
             config.description = self.openapi_description.take();
@@ -161,6 +186,7 @@ impl App {
             };
             router = router.route(&spec_path, get(spec_handler));
 
+            #[cfg(feature = "docs")]
             if let Some(docs_path) = self.docs_path.take() {
                 let html = docs_html(&config);
                 let docs_handler = move || {

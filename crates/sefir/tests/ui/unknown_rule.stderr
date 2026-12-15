@@ -1,0 +1,5 @@
+error: unsupported validation rule; expected `length(...)`, `range(...)`, `email`, or `skip`
+ --> tests/ui/unknown_rule.rs:6:16
+  |
+6 |     #[validate(regex = "x")]
+  |                ^^^^^^^^^^^
