@@ -15,8 +15,9 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 > opaque sessions with CSRF protection, hashed API keys, role/scope checks,
 > rotating refresh tokens with reuse detection, audit event sinks, an optional
 > OIDC Authorization Code + PKCE client, TOTP/recovery-code helpers, per-account
-> login lockout, and a `examples/secure-api` walkthrough. Still missing: MFA
-> wired into a built-in login flow, durable/Redis stores, ZAP/fuzzing
+> login lockout, and a `examples/secure-api` walkthrough (including the full
+> password → MFA challenge → TOTP/recovery → session flow). Still missing: a
+> built-in framework MFA login endpoint, durable/Redis stores, ZAP/fuzzing
 > automation, and a complete fail-closed production profile. Do not expose a
 > Sefir app directly to the public internet yet. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
@@ -133,7 +134,7 @@ cargo run -p sefir-example-todo
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
 | Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs (right-to-left `X-Forwarded-For`, single-value `X-Forwarded-Proto`). Feature `client`: `SafeHttpClient` with SSRF protections |
 | Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, or enabled interactive docs (initial check, not a full audit) |
-| Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`; `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `Rbac` + `AuthUser`/`OptionalAuthUser` extractors with explicit role/scope/permission/ownership helpers; rotating refresh tokens with atomic consume and family revocation on reuse; structured `AuditSink` hooks for auth success/failure/CSRF events; optional `oidc` feature: OpenID Connect Authorization Code + PKCE (S256) with discovery, `SafeHttpClient`-fetched JWKS/token endpoint, state/nonce/azp/at_hash checks, and JWKS rotation retry; MFA helpers: RFC 6238 TOTP enrollment/verification with replay-step tracking, skewed-window config, 96-bit one-time recovery codes with constant-time hash lookup; `LoginLimiter`: hashed per-account failure lockout with bounded table |
+| Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`; `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `Rbac` + `AuthUser`/`OptionalAuthUser` extractors with explicit role/scope/permission/ownership helpers; rotating refresh tokens with atomic consume and family revocation on reuse; structured `AuditSink` hooks for auth success/failure/CSRF events; optional `oidc` feature: OpenID Connect Authorization Code + PKCE (S256) with discovery, `SafeHttpClient`-fetched JWKS/token endpoint, state/nonce/azp/at_hash checks, and JWKS rotation retry; MFA helpers: RFC 6238 TOTP enrollment/verification with replay-step tracking, skewed-window config, `generate_totp`, 96-bit one-time recovery codes with constant-time hash lookup, and `MfaChallengeManager` single-use hashed challenges (with a full enrollment → challenge → TOTP/recovery → session ceremony in `examples/secure-api`); `LoginLimiter`: hashed per-account failure lockout with bounded table |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
 | Features | `openapi` (default), `docs` (default, requires `openapi`), and `client` (optional SSRF-safe outbound HTTP). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
@@ -238,11 +239,12 @@ These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
   profile (it currently checks only host allowlist, timeout, and docs).
   Request decompression is not implemented, so there is no compressed-body
   path yet.
-- Remaining `sefir-auth` work (v0.3): wiring TOTP/recovery codes into a built-in
-  or example MFA login ceremony, database/Redis-backed session, refresh, and
-  API-key stores, automatic Argon2 calibration, provider refresh-token/
-  back-channel logout handling, OIDC application callback routes with live
-  provider tests, and the full auth attack matrix / mutation-testing gate.
+- Remaining `sefir-auth` work (v0.3): a built-in MFA login helper beyond the
+  `secure-api` example (encrypted secret storage, recent-reauth enrollment),
+  database/Redis-backed session, refresh, and API-key stores, automatic Argon2
+  calibration, provider refresh-token/back-channel logout handling, OIDC
+  application callback routes with live provider tests, and the full auth
+  attack matrix / mutation-testing gate.
   Route-level `security = "bearer"` still only documents OpenAPI metadata;
   enforcement comes from `AuthUser` extractors.
 - `sefir-data`: SQLx pools, transactions, migrations, pagination, idempotency

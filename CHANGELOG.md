@@ -106,6 +106,17 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   lockout with SHA-256-hashed keys, bounded table, fail-closed capacity, and
   success clearing; wired into `examples/secure-api` login with tests for
   lockout, isolation, unknown-account parity, and audit events.
+- `generate_totp`, `MfaChallengeConfig`, `MfaChallengeManager`,
+  `IssuedMfaChallenge`, and `MfaChallenge`: single-use MFA challenge tokens
+  stored as SHA-256 hashes with expiry, bounded capacity, atomic consume, and
+  redacted Debug output; audit actions `mfa_enrolled`, `mfa_challenge_issued`,
+  `mfa_verified`, and `mfa_failed`.
+- `examples/secure-api` MFA ceremony: `POST /auth/mfa/enroll` (returns secret,
+  `otpauth://` URL, and recovery codes once) and `POST /auth/mfa/verify`
+  (TOTP or recovery code after consuming the challenge), plus login issuing a
+  challenge without a cookie; end-to-end test covers enrollment, CSRF,
+  single-use challenge, TOTP replay rejection, recovery-code normalization and
+  reuse rejection, audit actions, and secret-free audit output.
 - ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client),
   ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
   and ADR-0009 (MFA helpers and per-account login throttling).

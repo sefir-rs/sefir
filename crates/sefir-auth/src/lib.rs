@@ -28,7 +28,8 @@ pub use error::AuthError;
 pub use jsonwebtoken::{Algorithm as JwtAlgorithm, DecodingKey, EncodingKey};
 pub use jwt::{JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, TokenClaims};
 pub use mfa::{
-    RecoveryCodes, TotpAlgorithm, TotpConfig, TotpEnrollment, enroll_totp, find_recovery_code,
+    IssuedMfaChallenge, MfaChallenge, MfaChallengeConfig, MfaChallengeManager, RecoveryCodes,
+    TotpAlgorithm, TotpConfig, TotpEnrollment, enroll_totp, find_recovery_code, generate_totp,
     verify_totp,
 };
 #[cfg(feature = "oidc")]

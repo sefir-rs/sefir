@@ -29,6 +29,14 @@ pub enum AuditAction {
     LoginFailed,
     /// Application-defined logout/session revocation event.
     Logout,
+    /// A user enrolled an MFA factor.
+    MfaEnrolled,
+    /// A login requires a second factor; a single-use challenge was issued.
+    MfaChallengeIssued,
+    /// A second factor (TOTP or recovery code) was verified.
+    MfaVerified,
+    /// A second-factor verification failed or its challenge was invalid/expired.
+    MfaFailed,
 }
 
 impl AuditAction {
@@ -45,6 +53,10 @@ impl AuditAction {
             Self::LoginSucceeded => "login_succeeded",
             Self::LoginFailed => "login_failed",
             Self::Logout => "logout",
+            Self::MfaEnrolled => "mfa_enrolled",
+            Self::MfaChallengeIssued => "mfa_challenge_issued",
+            Self::MfaVerified => "mfa_verified",
+            Self::MfaFailed => "mfa_failed",
         }
     }
 }
@@ -254,6 +266,10 @@ mod tests {
             (AuditAction::LoginSucceeded, "login_succeeded"),
             (AuditAction::LoginFailed, "login_failed"),
             (AuditAction::Logout, "logout"),
+            (AuditAction::MfaEnrolled, "mfa_enrolled"),
+            (AuditAction::MfaChallengeIssued, "mfa_challenge_issued"),
+            (AuditAction::MfaVerified, "mfa_verified"),
+            (AuditAction::MfaFailed, "mfa_failed"),
         ];
         for (action, expected) in cases {
             assert_eq!(action.as_str(), expected);

@@ -36,9 +36,26 @@ storing raw account identifiers or secrets in memory.
   grouped by dashes. Applications store SHA-256 hashes of the normalized code;
   `find_recovery_code` normalizes input, compares every stored hash in constant
   time, and returns the matched index so the caller can atomically remove it.
+- `generate_totp(secret_base32, config, now)` produces the current code for
+  enrollment checks, tooling, and tests.
+- `MfaChallengeManager` issues single-use challenge tokens after password
+  verification and before the second factor. A random 32-byte token is
+  returned once; only its SHA-256 hash is stored. Default TTL is 5 minutes,
+  pending challenges are bounded at 100,000 with fail-closed issuance, and
+  `consume` removes the challenge atomically before factor verification so a
+  failed code cannot reuse the same challenge and parallel brute force requires
+  restarting login.
 - Applications own storage of the TOTP secret (encrypted at rest), the last
-  used step, and recovery-code hashes. MFA is not yet wired into a built-in
-  login endpoint; the helpers are composed by application handlers.
+  used step, and recovery-code hashes. There is no built-in login endpoint;
+  `examples/secure-api` composes these helpers into a complete ceremony:
+  authenticated `POST /auth/mfa/enroll` (CSRF-protected, duplicate enrollment
+  rejected with `409 mfa_already_enrolled`), `POST /auth/login` returning a
+  challenge without a cookie for MFA-enabled accounts, and
+  `POST /auth/mfa/verify` accepting a TOTP code (6 digits) or recovery code
+  (normalized, one-time), consuming the challenge first, enforcing
+  `LoginLimiter`, and creating the session + refresh family only on success.
+  It emits `mfa_enrolled`, `mfa_challenge_issued`, `mfa_verified`,
+  `mfa_failed`, and `login_succeeded` audit events without secrets.
 
 ### Per-account login limiter (`LoginLimiter`)
 
@@ -73,8 +90,10 @@ storing raw account identifiers or secrets in memory.
   window by failing logins (account-lockout denial of service). Operators can
   tune the window/lockout, combine it with IP rate limiting, notify users, or
   switch to proof-of-work/risk-based challenges later.
-- MFA helpers are not a complete login ceremony: the application must provide
-  enrollment (authenticated), verify the second factor after password success,
-  bind recovery to authenticated sessions, and protect secrets at rest.
-  Recovery-code consumption must be atomic in the application's store to avoid
-  concurrent double use.
+- The example demonstrates the ceremony, but it is still application code:
+  production applications must encrypt TOTP secrets at rest, require recent
+  re-authentication before enrollment, use a shared store for challenges when
+  running multiple instances, and perform recovery-code removal and
+  `last_used_step` persistence atomically in their database (the example uses
+  a process-local write lock; concurrent double use across instances remains
+  the application's responsibility).

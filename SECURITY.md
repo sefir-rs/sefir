@@ -165,7 +165,19 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   the matched step so callers enforce one-time use via `last_used_step`;
   enrollment output redacts secret/URL/recovery codes in `Debug`; 96-bit
   recovery codes stored as SHA-256 hashes with constant-time lookup and index
-  return for single-use removal. Invalid secret/config never panics.
+  return for single-use removal; `generate_totp` for enrollment checks and
+  tests; `MfaChallengeManager` issues single-use challenge tokens (only
+  SHA-256 hashes stored, 5-minute default TTL, 100,000-challenge bound, fails
+  closed when full) and consumes them atomically before factor verification.
+  Invalid secret/config never panics.
+- **MFA login ceremony (`examples/secure-api`):** authenticated
+  `POST /auth/mfa/enroll` returns secret, `otpauth://` URL, and 10 recovery
+  codes once; subsequent `POST /auth/login` returns a challenge with no
+  session cookie; `POST /auth/mfa/verify` accepts a TOTP or recovery code after
+  atomically consuming the challenge, rejects replayed TOTP steps and reused
+  recovery codes, enforces the per-account limiter, and records
+  `mfa_enrolled`/`mfa_challenge_issued`/`mfa_verified`/`mfa_failed` audit
+  events. End-to-end test covers the full flow and secret-free audit output.
 - **Per-account login limiter:** `LoginLimiter` hashes normalized account
   identifiers with SHA-256 before storage, locks an account after repeated
   failures (default 5 failures/15 min → 15 min lockout), isolates accounts,
@@ -215,11 +227,17 @@ internet-facing hardened software:
   interoperability (RSA/EC keys, unusual metadata, clock skew) and discovery
   failure matrices are not yet exhaustively tested. `allow_insecure_http(true)`
   and `SafeHttpClient::allow_private_networks(true)` are for local tests only.
-- MFA/TOTP and recovery-code helpers are provided, but no built-in login
-  ceremony wires them into password + second-factor + recovery flows; the
-  application must own encrypted storage of TOTP secrets, atomic consumption of
-  recovery codes and `last_used_step`, and authenticated enrollment. The
-  `examples/secure-api` login flow does not yet require MFA.
+- MFA/TOTP, recovery-code helpers, and the single-use challenge manager are
+  provided, and `examples/secure-api` demonstrates the complete password →
+  MFA challenge → TOTP/recovery → session ceremony. There is no built-in
+  framework login endpoint; the flow lives in example handlers. The example
+  keeps TOTP secrets in plaintext memory and does not require recent
+  re-authentication for enrollment; real applications must encrypt secrets at
+  rest and own atomic consumption of recovery codes and `last_used_step` in
+  their store. `MfaChallengeManager` is in-memory and process-local; a
+  multi-instance deployment needs a shared store with the same atomic consume
+  semantics. MFA is opt-in per enrolled user; the example does not force
+  enrollment.
 - `LoginLimiter` is in-memory, process-local, keyed by the supplied account
   name, and intentionally does not reveal whether an account exists. An
   attacker can lock a known account for the lockout window (account-lockout

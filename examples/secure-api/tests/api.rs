@@ -1,5 +1,7 @@
 //! End-to-end tests for the Secure API example.
 
+use std::time::SystemTime;
+
 use sefir::prelude::*;
 use sefir::test::{TestClient, TestResponse};
 use sefir_example_secure_api::app;
@@ -379,6 +381,235 @@ async fn repeated_failures_lock_only_the_targeted_account() {
         .send()
         .await;
     assert_problem(&unknown_locked, 429, "login_throttled");
+}
+
+#[tokio::test]
+async fn mfa_enrollment_login_challenge_totp_and_recovery_codes() {
+    let client = client();
+    let alice = login(&client, "alice", "alice-demo-password").await;
+
+    // Enrollment requires the authenticated session + CSRF and returns the
+    // secret, otpauth URL, and recovery codes exactly once.
+    let no_csrf = client
+        .post("/auth/mfa/enroll")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .send()
+        .await;
+    assert_problem(&no_csrf, 403, "csrf_failed");
+
+    let enroll = client
+        .post("/auth/mfa/enroll")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .send()
+        .await;
+    assert_eq!(enroll.status(), 200, "enroll failed: {}", enroll.text());
+    let enrollment = enroll.json::<Value>();
+    let secret = enrollment["secret"].as_str().expect("secret").to_owned();
+    let otpauth = enrollment["otpauthUrl"].as_str().expect("otpauth url");
+    assert!(otpauth.starts_with("otpauth://totp/"));
+    assert!(otpauth.contains(&format!("secret={secret}")));
+    let recovery_codes: Vec<String> = enrollment["recoveryCodes"]
+        .as_array()
+        .expect("recovery codes")
+        .iter()
+        .map(|value| value.as_str().expect("code").to_owned())
+        .collect();
+    assert_eq!(recovery_codes.len(), 10);
+
+    let again = client
+        .post("/auth/mfa/enroll")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .send()
+        .await;
+    assert_problem(&again, 409, "mfa_already_enrolled");
+
+    // Next login for alice returns a challenge without setting a cookie.
+    let step_one = client
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": "alice", "password": "alice-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(step_one.status(), 200, "{}", step_one.text());
+    assert!(step_one.header("set-cookie").is_none());
+    let step_one_body = step_one.json::<Value>();
+    assert_eq!(step_one_body["mfaRequired"], true);
+    let challenge_one = step_one_body["challenge"]
+        .as_str()
+        .expect("challenge")
+        .to_owned();
+
+    // A wrong code consumes the challenge; replaying it with a valid code
+    // still fails, forcing a fresh password login.
+    let wrong = client
+        .post("/auth/mfa/verify")
+        .header("host", HOST)
+        .json(&json!({ "challenge": challenge_one, "code": "12345" }))
+        .send()
+        .await;
+    assert_problem(&wrong, 401, "unauthorized");
+    let code = generate_totp(&secret, TotpConfig::default(), SystemTime::now()).expect("totp");
+    let consumed = client
+        .post("/auth/mfa/verify")
+        .header("host", HOST)
+        .json(&json!({ "challenge": challenge_one, "code": code }))
+        .send()
+        .await;
+    assert_problem(&consumed, 401, "mfa_challenge_invalid");
+
+    // Fresh login + valid TOTP starts a session.
+    let step_two = client
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": "alice", "password": "alice-demo-password" }))
+        .send()
+        .await;
+    let challenge_two = step_two.json::<Value>()["challenge"]
+        .as_str()
+        .expect("challenge")
+        .to_owned();
+    let verified = client
+        .post("/auth/mfa/verify")
+        .header("host", HOST)
+        .json(&json!({ "challenge": challenge_two, "code": code }))
+        .send()
+        .await;
+    assert_eq!(verified.status(), 200, "verify failed: {}", verified.text());
+    let set_cookie = verified
+        .header("set-cookie")
+        .expect("verify sets session cookie")
+        .to_owned();
+    assert!(set_cookie.contains("HttpOnly"));
+    let verified_body = verified.json::<Value>();
+    let mfa_cookie = cookie_pair(&set_cookie);
+    let mfa_csrf = verified_body["csrfToken"]
+        .as_str()
+        .expect("csrf")
+        .to_owned();
+    assert!(verified_body["refreshToken"].is_string());
+    let me = client
+        .get("/me")
+        .header("host", HOST)
+        .header("cookie", &mfa_cookie)
+        .send()
+        .await;
+    assert_eq!(me.status(), 200);
+    assert_eq!(me.json::<Value>()["subject"], "user-alice");
+
+    // The same TOTP code (same time step) cannot be reused with a new
+    // challenge.
+    let step_three = client
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": "alice", "password": "alice-demo-password" }))
+        .send()
+        .await;
+    let challenge_three = step_three.json::<Value>()["challenge"]
+        .as_str()
+        .expect("challenge")
+        .to_owned();
+    let replayed_code = client
+        .post("/auth/mfa/verify")
+        .header("host", HOST)
+        .json(&json!({ "challenge": challenge_three, "code": code }))
+        .send()
+        .await;
+    assert_problem(&replayed_code, 401, "unauthorized");
+
+    // A recovery code works once, tolerates lowercase/spaces, and starts a
+    // session; reusing it fails.
+    let messy_recovery = recovery_codes[0].to_ascii_lowercase().replace('-', " ");
+    let step_four = client
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": "alice", "password": "alice-demo-password" }))
+        .send()
+        .await;
+    let challenge_four = step_four.json::<Value>()["challenge"]
+        .as_str()
+        .expect("challenge")
+        .to_owned();
+    let recovered = client
+        .post("/auth/mfa/verify")
+        .header("host", HOST)
+        .json(&json!({ "challenge": challenge_four, "code": messy_recovery }))
+        .send()
+        .await;
+    assert_eq!(
+        recovered.status(),
+        200,
+        "recovery failed: {}",
+        recovered.text()
+    );
+
+    let step_five = client
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": "alice", "password": "alice-demo-password" }))
+        .send()
+        .await;
+    let challenge_five = step_five.json::<Value>()["challenge"]
+        .as_str()
+        .expect("challenge")
+        .to_owned();
+    let reused_recovery = client
+        .post("/auth/mfa/verify")
+        .header("host", HOST)
+        .json(&json!({ "challenge": challenge_five, "code": recovery_codes[0] }))
+        .send()
+        .await;
+    assert_problem(&reused_recovery, 401, "unauthorized");
+
+    // Other users are unaffected and the audit trail records MFA events
+    // without leaking secrets, challenges, recovery codes, or TOTP codes.
+    let bob = login(&client, "bob", "bob-demo-password").await;
+    assert!(bob.cookie.starts_with("sefir_session="));
+    let admin = login(&client, "admin", "admin-demo-password").await;
+    let audit = client
+        .get("/admin/audit")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(audit.status(), 200);
+    let events = audit.json::<Value>();
+    let actions: Vec<&str> = events
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter_map(|event| event["action"].as_str())
+        .collect();
+    for expected in [
+        "mfa_enrolled",
+        "mfa_challenge_issued",
+        "mfa_verified",
+        "mfa_failed",
+        "login_succeeded",
+    ] {
+        assert!(
+            actions.contains(&expected),
+            "missing audit action `{expected}` in {actions:?}"
+        );
+    }
+    let serialized = serde_json::to_string(&events).expect("audit serializes");
+    for secret_value in [
+        secret.as_str(),
+        recovery_codes[0].as_str(),
+        challenge_one.as_str(),
+        challenge_two.as_str(),
+        mfa_csrf.as_str(),
+        "alice-demo-password",
+    ] {
+        assert!(
+            !serialized.contains(secret_value),
+            "audit output leaked a secret"
+        );
+    }
 }
 
 #[tokio::test]

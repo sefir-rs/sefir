@@ -7,11 +7,20 @@
 //!    and starts an opaque session plus a rotating refresh token.
 //! 2. The session cookie identifies the user. Unsafe methods additionally need
 //!    the per-session CSRF token in `X-CSRF-Token`.
-//! 3. `POST /auth/refresh` rotates the refresh token, creates a fresh session,
+//! 3. An authenticated user can enroll TOTP MFA via `POST /auth/mfa/enroll`
+//!    (secret, `otpauth://` URL, and recovery codes are returned once). After
+//!    enrollment, `POST /auth/login` returns a single-use challenge instead of
+//!    a session; `POST /auth/mfa/verify` accepts a TOTP or recovery code and
+//!    then starts the session.
+//! 4. `POST /auth/refresh` rotates the refresh token, creates a fresh session,
 //!    and returns a new refresh token. Replaying a consumed refresh token
 //!    revokes the whole token family.
-//! 4. Todos are owned by their creator; non-owners get `404` so existence is
+//! 5. Todos are owned by their creator; non-owners get `404` so existence is
 //!    not disclosed. `admin` can audit recent auth events.
+//!
+//! MFA secrets are kept in plaintext memory here only to keep the demo
+//! self-contained; a real deployment must encrypt them at rest and require
+//! recent re-authentication before enrollment.
 //!
 //! Demo accounts (never use these passwords anywhere real):
 //! `alice` / `alice-demo-password` (member), `bob` / `bob-demo-password`
@@ -20,7 +29,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use sefir::prelude::*;
@@ -64,6 +73,20 @@ struct RefreshInput {
     refresh_token: String,
 }
 
+#[derive(Debug, Deserialize, Schema)]
+#[serde(deny_unknown_fields)]
+struct MfaVerifyInput {
+    challenge: String,
+    code: String,
+}
+
+#[derive(Clone)]
+struct MfaFactor {
+    secret_base32: String,
+    last_used_step: Option<u64>,
+    recovery_hashes: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Schema, Validate)]
 #[serde(deny_unknown_fields)]
 struct CreateTodo {
@@ -78,6 +101,9 @@ struct DemoState {
     sessions: SessionManager,
     refresh: RefreshTokenManager,
     throttle: LoginLimiter,
+    mfa_challenges: MfaChallengeManager,
+    mfa_factors: Arc<RwLock<HashMap<String, MfaFactor>>>,
+    totp_config: TotpConfig,
     audit: Arc<MemoryAuditSink>,
     rbac: Rbac,
     todos: Arc<RwLock<BTreeMap<Uuid, StoredTodo>>>,
@@ -138,6 +164,28 @@ async fn login(
         );
         return Err(ApiError::unauthorized("Invalid username or password."));
     };
+
+    // Accounts with MFA receive a single-use challenge instead of a session.
+    // No cookie is set and the throttle is only cleared after the second
+    // factor succeeds.
+    if state.mfa_factors.read().await.contains_key(&user.subject) {
+        let challenge = state
+            .mfa_challenges
+            .issue(&user.subject, user.roles.clone())
+            .map_err(ApiError::internal_from)?;
+        state.audit.record(
+            AuditEvent::new(AuditAction::MfaChallengeIssued, AuditOutcome::Success)
+                .with_subject(&user.subject),
+        );
+        return Ok((
+            HeaderMap::new(),
+            Json(serde_json::json!({
+                "mfaRequired": true,
+                "challenge": challenge.token,
+                "expiresIn": challenge.expires_in_secs,
+            })),
+        ));
+    }
     state.throttle.record_success(&input.username);
 
     let session = state
@@ -161,6 +209,171 @@ async fn login(
         &session.session_token,
         serde_json::json!({
             "subject": user.subject,
+            "csrfToken": session.csrf_token,
+            "refreshToken": refresh.token,
+        }),
+    )
+}
+
+#[post(
+    "/auth/mfa/enroll",
+    tag = "mfa",
+    summary = "Enroll TOTP MFA and receive recovery codes once"
+)]
+async fn enroll_mfa(
+    user: AuthUser,
+    State(state): State<DemoState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let subject = user.subject().to_owned();
+    let mut factors = state.mfa_factors.write().await;
+    if factors.contains_key(&subject) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "mfa_already_enrolled",
+            "MFA is already enabled for this account.",
+        ));
+    }
+    let enrollment = enroll_totp(state.totp_config, "Sefir Secure API Example", &subject)
+        .map_err(ApiError::internal_from)?;
+    let secret = enrollment.secret_base32.clone();
+    let otpauth_url = enrollment.otpauth_url.clone();
+    let recovery_plain = enrollment.recovery_codes.codes().to_vec();
+    factors.insert(
+        subject.clone(),
+        MfaFactor {
+            secret_base32: secret.clone(),
+            last_used_step: None,
+            recovery_hashes: enrollment.recovery_codes.hashes().to_vec(),
+        },
+    );
+    drop(factors);
+    state.audit.record(
+        AuditEvent::new(AuditAction::MfaEnrolled, AuditOutcome::Success)
+            .with_subject(&subject)
+            .with_method(user.method()),
+    );
+    Ok(Json(serde_json::json!({
+        "secret": secret,
+        "otpauthUrl": otpauth_url,
+        "recoveryCodes": recovery_plain,
+    })))
+}
+
+#[post(
+    "/auth/mfa/verify",
+    tag = "mfa",
+    summary = "Verify a TOTP or recovery code and start a session"
+)]
+async fn verify_mfa(
+    State(state): State<DemoState>,
+    Json(input): Json<MfaVerifyInput>,
+) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
+    // The challenge is consumed before verification, so a failed attempt
+    // cannot be retried with the same challenge; the user must restart login.
+    let Some(challenge) = state.mfa_challenges.consume(&input.challenge) else {
+        state.audit.record(
+            AuditEvent::new(AuditAction::MfaFailed, AuditOutcome::Denied)
+                .with_reason("invalid_or_expired_challenge"),
+        );
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "mfa_challenge_invalid",
+            "MFA challenge is invalid or expired. Please sign in again.",
+        ));
+    };
+    let subject = challenge.subject;
+    let username = state
+        .users
+        .iter()
+        .find_map(|(name, record)| (record.subject == subject).then(|| name.clone()))
+        .unwrap_or_else(|| subject.clone());
+    if matches!(
+        state.throttle.check(&username),
+        LoginDecision::Throttled { .. }
+    ) {
+        state.audit.record(
+            AuditEvent::new(AuditAction::MfaFailed, AuditOutcome::Denied)
+                .with_subject(&subject)
+                .with_reason("login_throttled"),
+        );
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "login_throttled",
+            "Too many failed login attempts. Please try again later.",
+        ));
+    }
+
+    let verified = {
+        let mut factors = state.mfa_factors.write().await;
+        let Some(factor) = factors.get_mut(&subject) else {
+            drop(factors);
+            state.throttle.record_failure(&username);
+            state.audit.record(
+                AuditEvent::new(AuditAction::MfaFailed, AuditOutcome::Failure)
+                    .with_subject(&subject)
+                    .with_reason("missing_factor"),
+            );
+            return Err(ApiError::unauthorized("Invalid authentication code."));
+        };
+        let code = input.code.trim();
+        let looks_like_totp = code.len() == usize::from(state.totp_config.digits)
+            && code.bytes().all(|byte| byte.is_ascii_digit());
+        if looks_like_totp {
+            match verify_totp(
+                &factor.secret_base32,
+                code,
+                state.totp_config,
+                SystemTime::now(),
+                factor.last_used_step,
+            ) {
+                Ok(Some(step)) => {
+                    factor.last_used_step = Some(step);
+                    true
+                }
+                Ok(None) | Err(_) => false,
+            }
+        } else if let Some(index) = find_recovery_code(&factor.recovery_hashes, code) {
+            factor.recovery_hashes.remove(index);
+            true
+        } else {
+            false
+        }
+    };
+
+    if !verified {
+        state.throttle.record_failure(&username);
+        state.audit.record(
+            AuditEvent::new(AuditAction::MfaFailed, AuditOutcome::Failure)
+                .with_subject(&subject)
+                .with_reason("invalid_code"),
+        );
+        return Err(ApiError::unauthorized("Invalid authentication code."));
+    }
+    state.throttle.record_success(&username);
+    state.audit.record(
+        AuditEvent::new(AuditAction::MfaVerified, AuditOutcome::Success).with_subject(&subject),
+    );
+
+    let session = state
+        .sessions
+        .create(&subject, challenge.roles.clone(), Vec::new())
+        .await
+        .map_err(ApiError::internal_from)?;
+    let refresh = state
+        .refresh
+        .issue(&subject, challenge.roles, Vec::new())
+        .await
+        .map_err(ApiError::internal_from)?;
+    state.audit.record(
+        AuditEvent::new(AuditAction::LoginSucceeded, AuditOutcome::Success)
+            .with_subject(&subject)
+            .with_method(AuthMethod::Session),
+    );
+    cookie_response(
+        &state.sessions,
+        &session.session_token,
+        serde_json::json!({
+            "subject": subject,
             "csrfToken": session.csrf_token,
             "refreshToken": refresh.token,
         }),
@@ -395,6 +608,7 @@ pub fn app() -> App {
     .expect("refresh config");
     let audit = Arc::new(MemoryAuditSink::new());
     let throttle = LoginLimiter::default_limiter();
+    let mfa_challenges = MfaChallengeManager::default_manager();
     let rbac = Rbac::new()
         .grant("member", "todos:read")
         .grant("member", "todos:write")
@@ -412,6 +626,9 @@ pub fn app() -> App {
         sessions,
         refresh,
         throttle,
+        mfa_challenges,
+        mfa_factors: Arc::new(RwLock::new(HashMap::new())),
+        totp_config: TotpConfig::default(),
         audit,
         rbac,
         todos: Arc::new(RwLock::new(BTreeMap::new())),
@@ -427,6 +644,8 @@ pub fn app() -> App {
         .auth(auth)
         .routes(routes![
             login,
+            enroll_mfa,
+            verify_mfa,
             refresh,
             logout,
             me,
@@ -437,7 +656,7 @@ pub fn app() -> App {
         ])
         .openapi("Sefir Secure API Example", "0.3.0")
         .openapi_description(
-            "Local demo of sessions, CSRF, refresh rotation with reuse detection, RBAC, ownership checks, and audit events.",
+            "Local demo of sessions, CSRF, MFA (TOTP + recovery codes), refresh rotation with reuse detection, RBAC, ownership checks, and audit events.",
         )
         .docs("/docs")
 }

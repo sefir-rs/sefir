@@ -7,6 +7,11 @@ authorization pieces together:
 - Per-account login lockout (5 failed attempts within 15 minutes locks that
   account for 15 minutes and returns `429 login_throttled`; unknown usernames
   behave the same, other accounts are unaffected)
+- TOTP MFA enrollment (`POST /auth/mfa/enroll` returns secret, `otpauth://`
+  URL, and 10 recovery codes once) and a login ceremony where MFA-enabled
+  accounts get a single-use challenge (no session cookie) and complete login
+  at `POST /auth/mfa/verify` with a TOTP or recovery code; TOTP steps and
+  recovery codes cannot be reused
 - Opaque session cookie (`HttpOnly`, `SameSite=Lax`, local-development config)
 - Per-session CSRF token required in `X-CSRF-Token` for unsafe methods
 - Refresh-token rotation with **reuse detection**: replaying a consumed token
@@ -14,7 +19,8 @@ authorization pieces together:
 - RBAC (`member`, `viewer`, `admin`) and ownership checks (`404` for another
   user's todo, so existence is not disclosed)
 - Auth audit events (`login_succeeded`, `authentication_succeeded`,
-  `csrf_failed`, `refresh_reuse_detected`, ...), readable by admins
+  `csrf_failed`, `refresh_reuse_detected`, `mfa_enrolled`, `mfa_verified`,
+  `mfa_failed`, ...), readable by admins
 - Security middleware: host allowlist, security headers, request IDs, body
   limits, timeout, global rate limit, panic catching
 - OpenAPI document and Scalar docs page
@@ -77,6 +83,33 @@ curl -sS -i -X POST "$BASE/auth/refresh" -H 'content-type: application/json' \
 curl -sS -b "$JAR" -X POST "$BASE/auth/logout" -H "x-csrf-token: $CSRF"
 ```
 
+## MFA walkthrough (curl + jq)
+
+```bash
+# After logging in as alice (before logout), enroll TOTP. The response is the
+# only time the secret, otpauth URL, and recovery codes are returned.
+ENROLL=$(curl -sS -b "$JAR" -X POST "$BASE/auth/mfa/enroll" \
+  -H "x-csrf-token: $CSRF")
+SECRET=$(printf '%s' "$ENROLL" | jq -r .secret)
+printf '%s' "$ENROLL" | jq '{otpauthUrl, recoveryCodes}'
+
+# Log in again: password succeeds but no cookie is set; the body contains a
+# single-use challenge instead.
+CHALLENGE=$(curl -sS -X POST "$BASE/auth/login" \
+  -H 'content-type: application/json' \
+  -d '{"username":"alice","password":"alice-demo-password"}' | jq -r .challenge)
+
+# Compute the current 6-digit TOTP from the secret (for example with a small
+# Rust helper using sefir::generate_totp, or an authenticator app's manual
+# entry). Then verify the challenge to receive the session cookie:
+CODE=123456
+curl -sS -c "$JAR" -X POST "$BASE/auth/mfa/verify" \
+  -H 'content-type: application/json' \
+  -d "{\"challenge\":\"$CHALLENGE\",\"code\":\"$CODE\"}" | jq
+
+# A recovery code can be submitted in the same field once; it is consumed.
+```
+
 Notes:
 
 - Refresh tokens are returned in the JSON body to keep the flow explicit for
@@ -86,6 +119,11 @@ Notes:
 - Logout revokes the current session; clients must discard their refresh token.
   Revoking a refresh family on logout-all is available through
   `RefreshTokenManager::revoke_family`.
+- The MFA demo stores TOTP secrets in plaintext memory, does not require recent
+  re-authentication for enrollment, and keeps challenges in-process. Production
+  apps must encrypt secrets at rest, use a shared challenge store with atomic
+  consume and recovery-code removal, and consider requiring MFA for sensitive
+  roles.
 - For production, replace in-memory stores with database-backed
   `SessionStore`/`RefreshTokenStore` implementations, use
   `SessionConfig::default()` (secure `__Host-` cookies) behind HTTPS, configure

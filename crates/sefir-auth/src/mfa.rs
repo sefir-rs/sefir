@@ -9,17 +9,21 @@
 //! hashes. Use [`TotpEnrollment`] once at enrollment time to show the secret,
 //! otpauth URL, and recovery codes to the user.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use totp_rs::{Algorithm, Builder, Secret as TotpSecret};
 
-use crate::crypto::{constant_time_eq, random_hex, sha256_token};
+use crate::crypto::{constant_time_eq, random_hex, random_token, sha256_token};
 use crate::error::AuthError;
 
 const RECOVERY_CODE_BYTES: usize = 12;
 const DEFAULT_RECOVERY_CODE_COUNT: usize = 10;
 const MAX_RECOVERY_CODE_COUNT: usize = 32;
+const DEFAULT_CHALLENGE_TTL: Duration = Duration::from_secs(300);
+const MAX_PENDING_CHALLENGES: usize = 100_000;
 
 /// Hash algorithm used for TOTP HMAC calculation.
 ///
@@ -317,10 +321,257 @@ pub fn verify_totp(
     Ok(Some(step))
 }
 
+/// Generates the current TOTP code for `secret_base32` at `now`.
+///
+/// This is useful for enrollment verification flows, internal tooling, and
+/// tests. Treat the returned code like a password.
+///
+/// # Errors
+///
+/// Returns [`AuthError::Config`] for an invalid [`TotpConfig`] or stored
+/// secret.
+pub fn generate_totp(
+    secret_base32: &str,
+    config: TotpConfig,
+    now: SystemTime,
+) -> Result<String, AuthError> {
+    config.validate()?;
+    let secret = TotpSecret::try_from_base32(secret_base32.trim())
+        .map_err(|_| AuthError::Config("stored TOTP secret is not valid base32".to_owned()))?;
+    let totp = Builder::new()
+        .with_algorithm(config.algorithm.into_totp())
+        .with_digits(config.digits)
+        .with_skew(u16::from(config.skew))
+        .with_step_duration(config.step_secs)
+        .with_secret(secret)
+        .build()
+        .map_err(|error| AuthError::Mfa(error.to_string()))?;
+    let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    Ok(totp.generate(now_secs).to_string())
+}
+
+/// Configuration for [`MfaChallengeManager`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MfaChallengeConfig {
+    /// How long a challenge token remains valid. Defaults to 5 minutes.
+    pub ttl: Duration,
+}
+
+impl Default for MfaChallengeConfig {
+    fn default() -> Self {
+        Self {
+            ttl: DEFAULT_CHALLENGE_TTL,
+        }
+    }
+}
+
+/// A newly issued single-use MFA challenge token. Debug output redacts it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct IssuedMfaChallenge {
+    /// Raw challenge token returned to the client after password verification.
+    pub token: String,
+    /// Expiry as Unix seconds.
+    pub expires_at: u64,
+    /// Lifetime in whole seconds (for a client `expiresIn` hint).
+    pub expires_in_secs: u64,
+}
+
+impl fmt::Debug for IssuedMfaChallenge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IssuedMfaChallenge")
+            .field("token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .field("expires_in_secs", &self.expires_in_secs)
+            .finish()
+    }
+}
+
+/// Verified metadata of a consumed MFA challenge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MfaChallenge {
+    /// Subject that completed password verification.
+    pub subject: String,
+    /// Roles captured when the password step succeeded.
+    pub roles: Vec<String>,
+    /// Expiry as Unix seconds.
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Default)]
+struct ChallengeState {
+    pending: HashMap<String, MfaChallenge>,
+    last_prune: Option<Instant>,
+}
+
+/// Issues and atomically consumes single-use MFA challenge tokens.
+///
+/// After password verification succeeds for an MFA-enabled account, call
+/// [`MfaChallengeManager::issue`] and return the token to the client **without
+/// creating a session**. The client submits the token with a TOTP or recovery
+/// code; [`MfaChallengeManager::consume`] removes it atomically, so only one
+/// request can use a challenge and a failed verification attempt also consumes
+/// it (the user must restart login, preventing parallel brute force).
+///
+/// Only SHA-256 hashes of challenge tokens are stored. Pending challenges are
+/// bounded at 100,000; issuing beyond capacity fails closed until expired
+/// entries are pruned. State is process-local; multi-instance deployments need
+/// a shared store with the same atomic consume semantics.
+#[derive(Clone)]
+pub struct MfaChallengeManager {
+    config: Arc<MfaChallengeConfig>,
+    state: Arc<Mutex<ChallengeState>>,
+}
+
+impl fmt::Debug for MfaChallengeManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pending = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .len();
+        f.debug_struct("MfaChallengeManager")
+            .field("config", &self.config)
+            .field("pending", &pending)
+            .finish()
+    }
+}
+
+impl MfaChallengeManager {
+    /// Creates a manager with the given configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] when `ttl` is zero.
+    pub fn new(config: MfaChallengeConfig) -> Result<Self, AuthError> {
+        if config.ttl.is_zero() {
+            return Err(AuthError::Config(
+                "MFA challenge ttl must be positive".to_owned(),
+            ));
+        }
+        Ok(Self {
+            config: Arc::new(config),
+            state: Arc::new(Mutex::new(ChallengeState::default())),
+        })
+    }
+
+    /// Creates a manager with the default 5-minute TTL.
+    #[must_use]
+    pub fn default_manager() -> Self {
+        Self::new(MfaChallengeConfig::default()).expect("default MFA challenge TTL is valid")
+    }
+
+    /// Issues a challenge for `subject` using the current system time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Rng`] or [`AuthError::Mfa`] when randomness fails
+    /// or too many challenges are pending.
+    pub fn issue(
+        &self,
+        subject: impl Into<String>,
+        roles: Vec<String>,
+    ) -> Result<IssuedMfaChallenge, AuthError> {
+        self.issue_at(SystemTime::now(), subject, roles)
+    }
+
+    /// Issues a challenge at an explicit time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Rng`] or [`AuthError::Mfa`] when randomness fails
+    /// or too many challenges are pending.
+    pub fn issue_at(
+        &self,
+        now: SystemTime,
+        subject: impl Into<String>,
+        roles: Vec<String>,
+    ) -> Result<IssuedMfaChallenge, AuthError> {
+        let now_secs = unix_secs(now);
+        let token = random_token(32)?;
+        let token_hash = sha256_token(token.as_bytes());
+        let expires_at = now_secs.saturating_add(self.config.ttl.as_secs());
+
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prune_due = state
+            .last_prune
+            .is_none_or(|last| last.elapsed() >= self.config.ttl);
+        if state.pending.len() >= MAX_PENDING_CHALLENGES || prune_due {
+            state
+                .pending
+                .retain(|_, challenge| challenge.expires_at > now_secs);
+            state.last_prune = Some(Instant::now());
+        }
+        if state.pending.len() >= MAX_PENDING_CHALLENGES {
+            return Err(AuthError::Mfa(
+                "too many pending MFA challenges; retry later".to_owned(),
+            ));
+        }
+        state.pending.insert(
+            token_hash,
+            MfaChallenge {
+                subject: subject.into(),
+                roles,
+                expires_at,
+            },
+        );
+        Ok(IssuedMfaChallenge {
+            token,
+            expires_at,
+            expires_in_secs: self.config.ttl.as_secs(),
+        })
+    }
+
+    /// Atomically removes and returns a challenge if it exists and has not
+    /// expired at the current time. The challenge is consumed even when the
+    /// subsequent factor verification fails.
+    #[must_use]
+    pub fn consume(&self, token: &str) -> Option<MfaChallenge> {
+        self.consume_at(token, SystemTime::now())
+    }
+
+    /// Atomically consumes a challenge at an explicit time.
+    #[must_use]
+    pub fn consume_at(&self, token: &str, now: SystemTime) -> Option<MfaChallenge> {
+        if token.is_empty() || token.len() > 512 {
+            return None;
+        }
+        let token_hash = sha256_token(token.as_bytes());
+        let challenge = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .remove(&token_hash)?;
+        if unix_secs(now) >= challenge.expires_at {
+            return None;
+        }
+        Some(challenge)
+    }
+
+    /// Returns how many challenges are pending (for metrics/tests).
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .len()
+    }
+}
+
+fn unix_secs(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use totp_rs::{Builder, Secret};
 
     fn rfc_secret(ascii: &[u8]) -> String {
@@ -529,5 +780,80 @@ mod tests {
             ),
             Err(AuthError::Config(_))
         ));
+    }
+
+    #[test]
+    fn generated_totp_roundtrips_and_respects_last_used_step() {
+        let enrollment = enroll_totp(TotpConfig::default(), "Sefir Example", "alice@example.com")
+            .expect("enrollment");
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let code = generate_totp(&enrollment.secret_base32, TotpConfig::default(), now)
+            .expect("code generated");
+        assert_eq!(code.len(), 6);
+        let step = verify_totp(
+            &enrollment.secret_base32,
+            &code,
+            TotpConfig::default(),
+            now,
+            None,
+        )
+        .expect("verify")
+        .expect("valid");
+        assert_eq!(
+            verify_totp(
+                &enrollment.secret_base32,
+                &code,
+                TotpConfig::default(),
+                now,
+                Some(step)
+            )
+            .expect("verify"),
+            None
+        );
+    }
+
+    #[test]
+    fn mfa_challenges_are_single_use_expiring_and_redacted() {
+        let manager = MfaChallengeManager::default_manager();
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        let issued = manager
+            .issue_at(now, "user-1", vec!["member".to_owned()])
+            .expect("challenge issued");
+        assert_eq!(issued.token.len(), 43);
+        assert_eq!(issued.expires_in_secs, 300);
+        assert_eq!(issued.expires_at, 1_700_000_300);
+        assert!(!format!("{issued:?}").contains(&issued.token));
+        assert_eq!(manager.pending_count(), 1);
+
+        let consumed = manager
+            .consume_at(&issued.token, now + Duration::from_secs(60))
+            .expect("challenge consumed");
+        assert_eq!(consumed.subject, "user-1");
+        assert_eq!(consumed.roles, vec!["member".to_owned()]);
+        // Single-use: a second consume fails, and a failed factor attempt also
+        // cannot reuse the challenge.
+        assert!(manager.consume_at(&issued.token, now).is_none());
+        assert_eq!(manager.pending_count(), 0);
+
+        // Expired challenges are removed and rejected.
+        let expired = manager
+            .issue_at(now, "user-2", vec![])
+            .expect("challenge issued");
+        assert!(
+            manager
+                .consume_at(&expired.token, now + Duration::from_secs(300))
+                .is_none()
+        );
+        assert_eq!(manager.pending_count(), 0);
+
+        assert!(manager.consume_at("", now).is_none());
+        assert!(manager.consume_at("not-a-token", now).is_none());
+        assert!(
+            MfaChallengeManager::new(MfaChallengeConfig {
+                ttl: Duration::ZERO
+            })
+            .is_err()
+        );
     }
 }

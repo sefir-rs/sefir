@@ -127,10 +127,15 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
 - [x] Per-account login throttling/lockout (`LoginLimiter`, hashed keys,
       bounded table, fail-closed capacity), integrated into `secure-api` login
       with `429 login_throttled` and audit events.
-- [ ] MFA ceremony integration: built-in or example login flow requiring TOTP
-      after password success, enrollment UI/route, recovery-code consumption;
-      DB/Redis-backed session, refresh, and API-key stores; durable production
-      audit sink.
+- [x] MFA login ceremony in `examples/secure-api`: authenticated TOTP
+      enrollment (secret, `otpauth://` URL, recovery codes returned once),
+      password step issues a single-use hashed challenge with no session
+      cookie, `/auth/mfa/verify` accepts TOTP or recovery codes with replay
+      prevention, consumes the challenge before verification, and integrates
+      throttle and audit events.
+- [ ] Built-in MFA framework helpers beyond the example; DB/Redis-backed
+      session, refresh, and API-key stores; durable production audit sink;
+      encrypted TOTP secret storage and recent-reauth enrollment flow.
 - [ ] Revoke linked sessions when refresh-token reuse is detected (current
       revocation covers the refresh family only); session/refresh linkage.
 
