@@ -110,6 +110,9 @@ pub trait SessionStore: Send + Sync {
     /// identifier). Used to revoke sessions linked to a refresh-token family.
     /// Returns whether a session was removed.
     async fn delete_by_id(&self, id: &str) -> Result<bool, AuthError>;
+    /// Returns a snapshot of stored session records (for admin/audit views;
+    /// contains no raw tokens).
+    async fn list(&self) -> Result<Vec<SessionRecord>, AuthError>;
 }
 
 /// In-memory session store for examples, tests, and single-process services.
@@ -178,6 +181,10 @@ impl SessionStore for MemorySessionStore {
             return Ok(false);
         };
         Ok(sessions.remove(&token_hash).is_some())
+    }
+
+    async fn list(&self) -> Result<Vec<SessionRecord>, AuthError> {
+        Ok(self.sessions.read().await.values().cloned().collect())
     }
 }
 
@@ -433,6 +440,17 @@ impl SessionManager {
         }
         let token_hash = sha256_token(token.as_bytes());
         self.store.delete(&token_hash).await
+    }
+
+    /// Lists stored session records (for admin views). Expired sessions may
+    /// still be present until they are authenticated or revoked; callers
+    /// should check the expiry fields against the current time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the store fails.
+    pub async fn list(&self) -> Result<Vec<SessionRecord>, AuthError> {
+        self.store.list().await
     }
 
     /// Revokes a session by its public record id (for example one linked to a

@@ -630,6 +630,287 @@ async fn mfa_enrollment_login_challenge_totp_and_recovery_codes() {
 }
 
 #[tokio::test]
+async fn admin_panel_apis_manage_users_sessions_refresh_families_keys_and_audit() {
+    let client = client();
+
+    // Anonymous and non-admin callers are rejected.
+    let anonymous = client
+        .get("/admin/summary")
+        .header("host", HOST)
+        .send()
+        .await;
+    assert_problem(&anonymous, 401, "unauthorized");
+    let alice = login(&client, "alice", "alice-demo-password").await;
+    let forbidden = client
+        .get("/admin/summary")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .send()
+        .await;
+    assert_problem(&forbidden, 403, "forbidden");
+    let admin = login(&client, "admin", "admin-demo-password").await;
+
+    // Enroll alice in MFA so the admin views show MFA state.
+    let enroll = client
+        .post("/auth/mfa/enroll")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .send()
+        .await;
+    assert_eq!(enroll.status(), 200, "{}", enroll.text());
+
+    // Dashboard summary.
+    let summary = client
+        .get("/admin/summary")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(summary.status(), 200, "{}", summary.text());
+    let summary = summary.json::<Value>();
+    assert_eq!(summary["users"], 4);
+    assert_eq!(summary["mfaEnrolledUsers"], 1);
+    assert!(summary["activeSessions"].as_u64().expect("sessions") >= 2);
+    assert_eq!(summary["apiKeys"], 0);
+    assert!(summary["auditEvents"].as_u64().expect("audit") >= 1);
+
+    // Users list, sorted by username, with roles and MFA state.
+    let users = client
+        .get("/admin/users")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(users.status(), 200);
+    let users = users.json::<Vec<Value>>();
+    let usernames: Vec<&str> = users
+        .iter()
+        .filter_map(|user| user["username"].as_str())
+        .collect();
+    assert_eq!(usernames, ["admin", "alice", "bob", "viewer"]);
+    let alice_user = users
+        .iter()
+        .find(|user| user["username"] == "alice")
+        .expect("alice");
+    assert_eq!(alice_user["mfaEnrolled"], true);
+    assert_eq!(alice_user["roles"], json!(["member"]));
+    assert_eq!(
+        users
+            .iter()
+            .find(|user| user["username"] == "admin")
+            .expect("admin")["mfaEnrolled"],
+        false
+    );
+
+    // API keys: create returns the raw key once; the list never contains it.
+    let bad_roles = client
+        .post("/admin/api-keys")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .json(&json!({ "subject": "bad", "roles": ["superuser"] }))
+        .send()
+        .await;
+    assert_problem(&bad_roles, 422, "unprocessable_entity");
+
+    let created = client
+        .post("/admin/api-keys")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .json(&json!({
+            "subject": "service-reports",
+            "roles": ["viewer"],
+            "scopes": ["todos:read"],
+            "expiresInDays": 30
+        }))
+        .send()
+        .await;
+    assert_eq!(created.status(), 201, "{}", created.text());
+    let created = created.json::<Value>();
+    let raw_key = created["key"].as_str().expect("raw key").to_owned();
+    let key_id = created["record"]["id"].as_str().expect("key id").to_owned();
+    assert!(raw_key.starts_with("sfk_"));
+    assert_eq!(created["record"]["subject"], "service-reports");
+    assert_eq!(created["record"]["roles"], json!(["viewer"]));
+    assert_eq!(created["record"]["active"], true);
+
+    let listed = client
+        .get("/admin/api-keys")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(listed.status(), 200);
+    assert!(!listed.text().contains(&raw_key));
+    assert!(!listed.text().contains("keyHash"));
+    assert_eq!(listed.json::<Vec<Value>>().len(), 1);
+
+    // The issued key authenticates as its subject/roles (GET allowed, write
+    // denied for viewer; bearer auth needs no CSRF token).
+    let read_with_key = client
+        .get("/todos")
+        .header("host", HOST)
+        .bearer(&raw_key)
+        .send()
+        .await;
+    assert_eq!(read_with_key.status(), 200);
+    let write_with_key = client
+        .post("/todos")
+        .header("host", HOST)
+        .bearer(&raw_key)
+        .json(&json!({ "title": "not allowed" }))
+        .send()
+        .await;
+    assert_problem(&write_with_key, 403, "forbidden");
+
+    let revoked_key = client
+        .delete(&format!("/admin/api-keys/{key_id}"))
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .send()
+        .await;
+    assert_eq!(revoked_key.status(), 200);
+    assert_eq!(revoked_key.json::<Value>()["ok"], true);
+    let revoked_again = client
+        .delete(&format!("/admin/api-keys/{key_id}"))
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .send()
+        .await;
+    assert_problem(&revoked_again, 404, "not_found");
+    let after_revoke = client
+        .get("/todos")
+        .header("host", HOST)
+        .bearer(&raw_key)
+        .send()
+        .await;
+    assert_problem(&after_revoke, 401, "unauthorized");
+
+    // Sessions: list, find alice's active session, revoke it, and prove the
+    // cookie is no longer accepted.
+    let sessions = client
+        .get("/admin/sessions")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(sessions.status(), 200);
+    let sessions = sessions.json::<Vec<Value>>();
+    let alice_session = sessions
+        .iter()
+        .find(|session| session["subject"] == "user-alice" && session["active"] == true)
+        .expect("alice session");
+    let alice_session_id = alice_session["id"].as_str().expect("session id").to_owned();
+    assert!(
+        !sessions
+            .iter()
+            .any(|session| session.get("csrfHash").is_some())
+    );
+
+    let revoked_session = client
+        .delete(&format!("/admin/sessions/{alice_session_id}"))
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .send()
+        .await;
+    assert_eq!(revoked_session.status(), 200, "{}", revoked_session.text());
+    let alice_me = client
+        .get("/me")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .send()
+        .await;
+    assert_problem(&alice_me, 401, "unauthorized");
+    let revoke_missing = client
+        .delete("/admin/sessions/does-not-exist")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .send()
+        .await;
+    assert_problem(&revoke_missing, 404, "not_found");
+
+    // Refresh families: metadata only (no token hashes), revoke family kills
+    // alice's refresh token.
+    let families = client
+        .get("/admin/refresh-families")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(families.status(), 200);
+    assert!(!families.text().contains("tokenHash"));
+    let families = families.json::<Vec<Value>>();
+    let alice_family = families
+        .iter()
+        .find(|family| family["subject"] == "user-alice")
+        .expect("alice family");
+    let family_id = alice_family["familyId"]
+        .as_str()
+        .expect("family id")
+        .to_owned();
+    assert_eq!(alice_family["activeTokens"], 1);
+    assert_eq!(alice_family["revoked"], false);
+
+    let revoke_family = client
+        .post(&format!("/admin/refresh-families/{family_id}/revoke"))
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .send()
+        .await;
+    assert_eq!(revoke_family.status(), 200, "{}", revoke_family.text());
+    let refresh_after = client
+        .post("/auth/refresh")
+        .header("host", HOST)
+        .json(&json!({ "refreshToken": alice.refresh }))
+        .send()
+        .await;
+    assert_problem(&refresh_after, 401, "session_expired");
+
+    // Audit filters and targeted admin events; raw API keys never appear.
+    let filtered = client
+        .get("/admin/audit?action=api_key_created&limit=10")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(filtered.status(), 200);
+    let filtered_text = filtered.text();
+    assert!(!filtered_text.contains(&raw_key));
+    let events = serde_json::from_str::<Vec<Value>>(&filtered_text).expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["action"], "api_key_created");
+    assert_eq!(events[0]["subject"], "user-admin");
+    assert_eq!(events[0]["target"], key_id);
+
+    let limited = client
+        .get("/admin/audit?limit=2")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(limited.json::<Vec<Value>>().len(), 2);
+    let denied = client
+        .get("/admin/audit?outcome=denied")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert!(
+        denied
+            .json::<Vec<Value>>()
+            .iter()
+            .all(|event| event["outcome"] == "denied")
+    );
+}
+
+#[tokio::test]
 async fn logout_requires_csrf_and_invalidates_the_session_cookie() {
     let client = client();
     let alice = login(&client, "alice", "alice-demo-password").await;

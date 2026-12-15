@@ -145,6 +145,9 @@ pub trait RefreshTokenStore: Send + Sync {
     async fn revoke(&self, token_hash: &str, revoked_at: u64) -> Result<bool, AuthError>;
     /// Returns the distinct session ids linked to records in `family_id`.
     async fn family_session_ids(&self, family_id: &str) -> Result<Vec<String>, AuthError>;
+    /// Returns a snapshot of stored records (contains only hashes, never raw
+    /// tokens).
+    async fn list(&self) -> Result<Vec<RefreshTokenRecord>, AuthError>;
 }
 
 /// In-memory refresh-token store for tests and single-process services.
@@ -228,6 +231,10 @@ impl RefreshTokenStore for MemoryRefreshTokenStore {
         ids.sort();
         ids.dedup();
         Ok(ids)
+    }
+
+    async fn list(&self) -> Result<Vec<RefreshTokenRecord>, AuthError> {
+        Ok(self.records.read().await.values().cloned().collect())
     }
 }
 
@@ -690,15 +697,27 @@ impl RefreshTokenManager {
     }
 
     /// Revokes every token in a family (for example on logout-all or an
-    /// account compromise).
+    /// account compromise) and every session linked to that family when a
+    /// session manager is configured.
     ///
     /// # Errors
     ///
     /// Returns [`AuthError::Store`] if the store fails.
     pub async fn revoke_family(&self, family_id: &str) -> Result<usize, AuthError> {
-        self.store
-            .revoke_family(family_id, unix_secs(SystemTime::now()))
-            .await
+        let now_secs = unix_secs(SystemTime::now());
+        let revoked = self.store.revoke_family(family_id, now_secs).await?;
+        self.revoke_linked_sessions(family_id).await?;
+        Ok(revoked)
+    }
+
+    /// Lists stored refresh-token records (contains only hashes, never raw
+    /// tokens), for admin views and reconciliation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the store fails.
+    pub async fn list(&self) -> Result<Vec<RefreshTokenRecord>, AuthError> {
+        self.store.list().await
     }
 }
 

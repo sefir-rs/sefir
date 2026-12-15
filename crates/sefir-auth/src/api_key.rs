@@ -77,6 +77,9 @@ pub trait ApiKeyStore: Send + Sync {
     async fn get(&self, id: &str) -> Result<Option<ApiKeyRecord>, AuthError>;
     /// Deletes a record; returns whether it existed.
     async fn delete(&self, id: &str) -> Result<bool, AuthError>;
+    /// Returns a snapshot of stored records (contains only key hashes, never
+    /// raw keys).
+    async fn list(&self) -> Result<Vec<ApiKeyRecord>, AuthError>;
 }
 
 /// In-memory API key store for examples, tests, and single-process services.
@@ -106,6 +109,10 @@ impl ApiKeyStore for MemoryApiKeyStore {
 
     async fn delete(&self, id: &str) -> Result<bool, AuthError> {
         Ok(self.keys.write().await.remove(id).is_some())
+    }
+
+    async fn list(&self) -> Result<Vec<ApiKeyRecord>, AuthError> {
+        Ok(self.keys.read().await.values().cloned().collect())
     }
 }
 
@@ -237,6 +244,15 @@ impl ApiKeyManager {
     /// Returns [`AuthError::Store`] if the store fails.
     pub async fn revoke(&self, id: &str) -> Result<bool, AuthError> {
         self.store.delete(id).await
+    }
+
+    /// Lists stored API key records (hashes only, never raw keys).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the store fails.
+    pub async fn list(&self) -> Result<Vec<ApiKeyRecord>, AuthError> {
+        self.store.list().await
     }
 }
 

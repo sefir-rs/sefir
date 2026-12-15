@@ -37,6 +37,14 @@ pub enum AuditAction {
     MfaVerified,
     /// A second-factor verification failed or its challenge was invalid/expired.
     MfaFailed,
+    /// An administrator revoked a session.
+    SessionRevoked,
+    /// An administrator revoked a refresh-token family.
+    RefreshFamilyRevoked,
+    /// An administrator issued an API key.
+    ApiKeyCreated,
+    /// An administrator revoked an API key.
+    ApiKeyRevoked,
 }
 
 impl AuditAction {
@@ -57,6 +65,10 @@ impl AuditAction {
             Self::MfaChallengeIssued => "mfa_challenge_issued",
             Self::MfaVerified => "mfa_verified",
             Self::MfaFailed => "mfa_failed",
+            Self::SessionRevoked => "session_revoked",
+            Self::RefreshFamilyRevoked => "refresh_family_revoked",
+            Self::ApiKeyCreated => "api_key_created",
+            Self::ApiKeyRevoked => "api_key_revoked",
         }
     }
 }
@@ -96,6 +108,10 @@ pub struct AuditEvent {
     /// Stable machine-readable reason code for failures or context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Public identifier of the affected object (session id, family id, API
+    /// key id), when applicable. Never a secret or token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 impl AuditEvent {
@@ -109,6 +125,7 @@ impl AuditEvent {
             subject: None,
             method: None,
             reason: None,
+            target: None,
         }
     }
 
@@ -138,6 +155,13 @@ impl AuditEvent {
     #[must_use]
     pub fn with_timestamp(mut self, unix_seconds: u64) -> Self {
         self.at = unix_seconds;
+        self
+    }
+
+    /// Attaches the public identifier of the affected object.
+    #[must_use]
+    pub fn with_target(mut self, target: impl Into<String>) -> Self {
+        self.target = Some(target.into());
         self
     }
 }
@@ -270,6 +294,10 @@ mod tests {
             (AuditAction::MfaChallengeIssued, "mfa_challenge_issued"),
             (AuditAction::MfaVerified, "mfa_verified"),
             (AuditAction::MfaFailed, "mfa_failed"),
+            (AuditAction::SessionRevoked, "session_revoked"),
+            (AuditAction::RefreshFamilyRevoked, "refresh_family_revoked"),
+            (AuditAction::ApiKeyCreated, "api_key_created"),
+            (AuditAction::ApiKeyRevoked, "api_key_revoked"),
         ];
         for (action, expected) in cases {
             assert_eq!(action.as_str(), expected);

@@ -27,9 +27,9 @@
 //! (member), `viewer` / `viewer-demo-password` (viewer), `admin` /
 //! `admin-demo-password` (admin).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use sefir::prelude::*;
@@ -94,12 +94,111 @@ struct CreateTodo {
     title: String,
 }
 
+#[derive(Debug, Deserialize, Schema, Validate)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CreateApiKeyInput {
+    #[validate(length(min = 1, max = 80))]
+    subject: String,
+    roles: Vec<String>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    expires_in_days: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, Schema)]
+#[serde(default, deny_unknown_fields)]
+struct AdminAuditQuery {
+    action: Option<String>,
+    outcome: Option<String>,
+    subject: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Schema)]
+#[serde(rename_all = "camelCase")]
+struct AdminSummary {
+    users: usize,
+    mfa_enrolled_users: usize,
+    active_sessions: usize,
+    total_sessions: usize,
+    refresh_families: usize,
+    active_refresh_tokens: usize,
+    revoked_refresh_tokens: usize,
+    api_keys: usize,
+    audit_events: usize,
+    todos: usize,
+}
+
+#[derive(Debug, Serialize, Schema)]
+#[serde(rename_all = "camelCase")]
+struct AdminUser {
+    username: String,
+    subject: String,
+    roles: Vec<String>,
+    mfa_enrolled: bool,
+}
+
+#[derive(Debug, Serialize, Schema)]
+#[serde(rename_all = "camelCase")]
+struct AdminSession {
+    id: String,
+    subject: String,
+    roles: Vec<String>,
+    scopes: Vec<String>,
+    created_at: u64,
+    last_seen_at: u64,
+    idle_expires_at: u64,
+    absolute_expires_at: u64,
+    active: bool,
+}
+
+#[derive(Debug, Serialize, Schema)]
+#[serde(rename_all = "camelCase")]
+struct AdminRefreshFamily {
+    family_id: String,
+    subject: String,
+    roles: Vec<String>,
+    scopes: Vec<String>,
+    token_count: usize,
+    active_tokens: usize,
+    revoked: bool,
+    created_at: u64,
+    expires_at: u64,
+}
+
+#[derive(Debug, Serialize, Schema)]
+#[serde(rename_all = "camelCase")]
+struct AdminApiKey {
+    id: String,
+    subject: String,
+    roles: Vec<String>,
+    scopes: Vec<String>,
+    created_at: u64,
+    expires_at: Option<u64>,
+    active: bool,
+}
+
+#[derive(Debug, Serialize, Schema)]
+#[serde(rename_all = "camelCase")]
+struct CreatedApiKey {
+    key: String,
+    record: AdminApiKey,
+}
+
+#[derive(Debug, Serialize, Schema)]
+#[serde(rename_all = "camelCase")]
+struct AdminActionResponse {
+    ok: bool,
+    id: String,
+}
+
 #[derive(Clone)]
 struct DemoState {
     users: Arc<HashMap<String, UserRecord>>,
     hasher: PasswordHasher,
     sessions: SessionManager,
     refresh: RefreshTokenManager,
+    api_keys: ApiKeyManager,
     throttle: LoginLimiter,
     mfa_challenges: MfaChallengeManager,
     mfa_factors: Arc<RwLock<HashMap<String, MfaFactor>>>,
@@ -107,6 +206,26 @@ struct DemoState {
     audit: Arc<MemoryAuditSink>,
     rbac: Rbac,
     todos: Arc<RwLock<BTreeMap<Uuid, StoredTodo>>>,
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn admin_api_key(record: ApiKeyRecord, now: u64) -> AdminApiKey {
+    let active = record.expires_at.is_none_or(|expires_at| now < expires_at);
+    AdminApiKey {
+        id: record.id,
+        subject: record.subject,
+        roles: record.roles,
+        scopes: record.scopes,
+        created_at: record.created_at,
+        expires_at: record.expires_at,
+        active,
+    }
 }
 
 fn cookie_response(
@@ -535,19 +654,469 @@ async fn delete_todo(
 }
 
 #[get(
+    "/admin/summary",
+    tag = "admin",
+    summary = "Dashboard counts for the admin panel (admin only)"
+)]
+async fn admin_summary(
+    user: AuthUser,
+    State(state): State<DemoState>,
+) -> ApiResult<Json<AdminSummary>> {
+    user.require_role("admin")?;
+    let now = unix_secs();
+    let mfa_enrolled_users = state.mfa_factors.read().await.len();
+    let sessions = state
+        .sessions
+        .list()
+        .await
+        .map_err(ApiError::internal_from)?;
+    let active_sessions = sessions
+        .iter()
+        .filter(|session| now < session.idle_expires_at && now < session.absolute_expires_at)
+        .count();
+    let refresh_tokens = state
+        .refresh
+        .list()
+        .await
+        .map_err(ApiError::internal_from)?;
+    let refresh_families = refresh_tokens
+        .iter()
+        .map(|record| record.family_id.as_str())
+        .collect::<BTreeSet<_>>()
+        .len();
+    let active_refresh_tokens = refresh_tokens
+        .iter()
+        .filter(|record| {
+            record.revoked_at.is_none() && record.consumed_at.is_none() && now < record.expires_at
+        })
+        .count();
+    let revoked_refresh_tokens = refresh_tokens
+        .iter()
+        .filter(|record| record.revoked_at.is_some())
+        .count();
+    let api_keys = state
+        .api_keys
+        .list()
+        .await
+        .map_err(ApiError::internal_from)?
+        .len();
+    let todos = state.todos.read().await.len();
+    Ok(Json(AdminSummary {
+        users: state.users.len(),
+        mfa_enrolled_users,
+        active_sessions,
+        total_sessions: sessions.len(),
+        refresh_families,
+        active_refresh_tokens,
+        revoked_refresh_tokens,
+        api_keys,
+        audit_events: state.audit.len(),
+        todos,
+    }))
+}
+
+#[get(
+    "/admin/users",
+    tag = "admin",
+    summary = "List demo users with roles and MFA state (admin only)"
+)]
+async fn admin_users(
+    user: AuthUser,
+    State(state): State<DemoState>,
+) -> ApiResult<Json<Vec<AdminUser>>> {
+    user.require_role("admin")?;
+    let factors = state.mfa_factors.read().await;
+    let mut users: Vec<AdminUser> = state
+        .users
+        .iter()
+        .map(|(username, record)| AdminUser {
+            username: username.clone(),
+            subject: record.subject.clone(),
+            roles: record.roles.clone(),
+            mfa_enrolled: factors.contains_key(&record.subject),
+        })
+        .collect();
+    users.sort_by(|left, right| left.username.cmp(&right.username));
+    Ok(Json(users))
+}
+
+#[get(
+    "/admin/sessions",
+    tag = "admin",
+    summary = "List active and expired sessions (admin only)"
+)]
+async fn admin_sessions(
+    user: AuthUser,
+    State(state): State<DemoState>,
+) -> ApiResult<Json<Vec<AdminSession>>> {
+    user.require_role("admin")?;
+    let now = unix_secs();
+    let mut sessions = state
+        .sessions
+        .list()
+        .await
+        .map_err(ApiError::internal_from)?
+        .into_iter()
+        .map(|record| AdminSession {
+            active: now < record.idle_expires_at && now < record.absolute_expires_at,
+            id: record.id,
+            subject: record.subject,
+            roles: record.roles,
+            scopes: record.scopes,
+            created_at: record.created_at,
+            last_seen_at: record.last_seen_at,
+            idle_expires_at: record.idle_expires_at,
+            absolute_expires_at: record.absolute_expires_at,
+        })
+        .collect::<Vec<_>>();
+    sessions.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(Json(sessions))
+}
+
+#[delete(
+    "/admin/sessions/{id}",
+    tag = "admin",
+    summary = "Revoke a session by id (admin only)"
+)]
+async fn admin_revoke_session(
+    user: AuthUser,
+    State(state): State<DemoState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<AdminActionResponse>> {
+    user.require_role("admin")?;
+    let removed = state
+        .sessions
+        .revoke_by_id(&id)
+        .await
+        .map_err(ApiError::internal_from)?;
+    if !removed {
+        return Err(ApiError::not_found("Session not found."));
+    }
+    state.audit.record(
+        AuditEvent::new(AuditAction::SessionRevoked, AuditOutcome::Success)
+            .with_subject(user.subject())
+            .with_method(user.method())
+            .with_target(&id)
+            .with_reason("admin_revoked_session"),
+    );
+    Ok(Json(AdminActionResponse { ok: true, id }))
+}
+
+#[get(
+    "/admin/refresh-families",
+    tag = "admin",
+    summary = "List refresh-token families without token hashes (admin only)"
+)]
+async fn admin_refresh_families(
+    user: AuthUser,
+    State(state): State<DemoState>,
+) -> ApiResult<Json<Vec<AdminRefreshFamily>>> {
+    user.require_role("admin")?;
+    let now = unix_secs();
+    let records = state
+        .refresh
+        .list()
+        .await
+        .map_err(ApiError::internal_from)?;
+    let mut families: BTreeMap<String, Vec<RefreshTokenRecord>> = BTreeMap::new();
+    for record in records {
+        families
+            .entry(record.family_id.clone())
+            .or_default()
+            .push(record);
+    }
+    let mut result: Vec<AdminRefreshFamily> = families
+        .into_iter()
+        .map(|(family_id, records)| {
+            let first = &records[0];
+            let active_tokens = records
+                .iter()
+                .filter(|record| {
+                    record.revoked_at.is_none()
+                        && record.consumed_at.is_none()
+                        && now < record.expires_at
+                })
+                .count();
+            let revoked = records.iter().all(|record| record.revoked_at.is_some());
+            let created_at = records
+                .iter()
+                .map(|record| record.created_at)
+                .min()
+                .unwrap_or_default();
+            let expires_at = records
+                .iter()
+                .map(|record| record.expires_at)
+                .max()
+                .unwrap_or_default();
+            AdminRefreshFamily {
+                family_id,
+                subject: first.subject.clone(),
+                roles: first.roles.clone(),
+                scopes: first.scopes.clone(),
+                token_count: records.len(),
+                active_tokens,
+                revoked,
+                created_at,
+                expires_at,
+            }
+        })
+        .collect();
+    result.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| left.family_id.cmp(&right.family_id))
+    });
+    Ok(Json(result))
+}
+
+#[post(
+    "/admin/refresh-families/{family_id}/revoke",
+    tag = "admin",
+    summary = "Revoke a refresh-token family and its linked sessions (admin only)"
+)]
+async fn admin_revoke_refresh_family(
+    user: AuthUser,
+    State(state): State<DemoState>,
+    Path(family_id): Path<String>,
+) -> ApiResult<Json<AdminActionResponse>> {
+    user.require_role("admin")?;
+    let exists = state
+        .refresh
+        .list()
+        .await
+        .map_err(ApiError::internal_from)?
+        .iter()
+        .any(|record| record.family_id == family_id);
+    if !exists {
+        return Err(ApiError::not_found("Refresh-token family not found."));
+    }
+    state
+        .refresh
+        .revoke_family(&family_id)
+        .await
+        .map_err(ApiError::internal_from)?;
+    state.audit.record(
+        AuditEvent::new(AuditAction::RefreshFamilyRevoked, AuditOutcome::Success)
+            .with_subject(user.subject())
+            .with_method(user.method())
+            .with_target(&family_id)
+            .with_reason("admin_revoked_refresh_family"),
+    );
+    Ok(Json(AdminActionResponse {
+        ok: true,
+        id: family_id,
+    }))
+}
+
+#[get(
     "/admin/audit",
     tag = "admin",
-    summary = "Recent authentication audit events (admin only)"
+    summary = "Filterable authentication audit events (admin only)"
 )]
 async fn admin_audit(
     user: AuthUser,
     State(state): State<DemoState>,
+    Query(query): Query<AdminAuditQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     user.require_role("admin")?;
+    let action = query
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let outcome = query
+        .outcome
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let subject = query
+        .subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_ascii_lowercase);
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let events = state.audit.events();
-    let skip = events.len().saturating_sub(50);
-    let value = serde_json::to_value(&events[skip..]).map_err(ApiError::internal_from)?;
+    let filtered: Vec<AuditEvent> = events
+        .into_iter()
+        .filter(|event| action.is_none_or(|value| event.action.as_str() == value))
+        .filter(|event| {
+            outcome.is_none_or(|value| {
+                matches!(
+                    (value, event.outcome),
+                    ("success", AuditOutcome::Success)
+                        | ("failure", AuditOutcome::Failure)
+                        | ("denied", AuditOutcome::Denied)
+                )
+            })
+        })
+        .filter(|event| {
+            subject.as_deref().is_none_or(|needle| {
+                event
+                    .subject
+                    .as_deref()
+                    .is_some_and(|value| value.to_ascii_lowercase().contains(needle))
+            })
+        })
+        .collect();
+    let skip = filtered.len().saturating_sub(limit);
+    let value = serde_json::to_value(&filtered[skip..]).map_err(ApiError::internal_from)?;
     Ok(Json(value))
+}
+
+#[get(
+    "/admin/api-keys",
+    tag = "admin",
+    summary = "List API key metadata without hashes or raw keys (admin only)"
+)]
+async fn admin_api_keys(
+    user: AuthUser,
+    State(state): State<DemoState>,
+) -> ApiResult<Json<Vec<AdminApiKey>>> {
+    user.require_role("admin")?;
+    let now = unix_secs();
+    let mut keys: Vec<AdminApiKey> = state
+        .api_keys
+        .list()
+        .await
+        .map_err(ApiError::internal_from)?
+        .into_iter()
+        .map(|record| admin_api_key(record, now))
+        .collect();
+    keys.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(Json(keys))
+}
+
+#[post(
+    "/admin/api-keys",
+    status = 201,
+    tag = "admin",
+    summary = "Issue an API key; the raw key is returned once (admin only)"
+)]
+async fn admin_create_api_key(
+    user: AuthUser,
+    State(state): State<DemoState>,
+    Validated(Json(input)): Validated<Json<CreateApiKeyInput>>,
+) -> ApiResult<Json<CreatedApiKey>> {
+    user.require_role("admin")?;
+    let subject = input.subject.trim();
+    if subject.is_empty() {
+        return Err(ApiError::unprocessable_entity(
+            "API key subject must not be blank.",
+        ));
+    }
+    if input.roles.is_empty() {
+        return Err(ApiError::unprocessable_entity(
+            "Select at least one role for the API key.",
+        ));
+    }
+    let mut roles = Vec::new();
+    for role in &input.roles {
+        if !matches!(role.as_str(), "member" | "viewer" | "admin") {
+            return Err(ApiError::unprocessable_entity(format!(
+                "Role `{role}` is not available in this demo."
+            )));
+        }
+        if !roles.contains(role) {
+            roles.push(role.clone());
+        }
+    }
+    if input.scopes.len() > 16 {
+        return Err(ApiError::unprocessable_entity(
+            "At most 16 scopes may be attached to an API key.",
+        ));
+    }
+    let mut scopes = Vec::new();
+    for scope in &input.scopes {
+        let scope = scope.trim();
+        if scope.is_empty()
+            || scope.len() > 64
+            || !scope
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
+        {
+            return Err(ApiError::unprocessable_entity(
+                "Scopes must be 1–64 ASCII letters, digits, ':', '_' or '-'.",
+            ));
+        }
+        if !scopes.iter().any(|existing| existing == scope) {
+            scopes.push(scope.to_owned());
+        }
+    }
+    let expires_at = match input.expires_in_days {
+        Some(days) if !(1..=3650).contains(&days) => {
+            return Err(ApiError::unprocessable_entity(
+                "Expiry must be between 1 and 3650 days.",
+            ));
+        }
+        Some(days) => Some(SystemTime::now() + Duration::from_secs(days * 24 * 60 * 60)),
+        None => None,
+    };
+    let issued = state
+        .api_keys
+        .issue_at(
+            SystemTime::now(),
+            subject.to_owned(),
+            roles,
+            scopes,
+            expires_at,
+        )
+        .await
+        .map_err(ApiError::internal_from)?;
+    let now = unix_secs();
+    let key_id = issued.record.id.clone();
+    let record = admin_api_key(issued.record, now);
+    state.audit.record(
+        AuditEvent::new(AuditAction::ApiKeyCreated, AuditOutcome::Success)
+            .with_subject(user.subject())
+            .with_method(user.method())
+            .with_target(&key_id)
+            .with_reason("admin_created_api_key"),
+    );
+    Ok(Json(CreatedApiKey {
+        key: issued.key,
+        record,
+    }))
+}
+
+#[delete(
+    "/admin/api-keys/{id}",
+    tag = "admin",
+    summary = "Revoke an API key by id (admin only)"
+)]
+async fn admin_revoke_api_key(
+    user: AuthUser,
+    State(state): State<DemoState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<AdminActionResponse>> {
+    user.require_role("admin")?;
+    let removed = state
+        .api_keys
+        .revoke(&id)
+        .await
+        .map_err(ApiError::internal_from)?;
+    if !removed {
+        return Err(ApiError::not_found("API key not found."));
+    }
+    state.audit.record(
+        AuditEvent::new(AuditAction::ApiKeyRevoked, AuditOutcome::Success)
+            .with_subject(user.subject())
+            .with_method(user.method())
+            .with_target(&id)
+            .with_reason("admin_revoked_api_key"),
+    );
+    Ok(Json(AdminActionResponse { ok: true, id }))
 }
 
 fn build_users(hasher: &PasswordHasher) -> HashMap<String, UserRecord> {
@@ -593,6 +1162,7 @@ pub fn app() -> App {
     })
     .expect("refresh config")
     .with_sessions(sessions.clone());
+    let api_keys = ApiKeyManager::in_memory();
     let audit = Arc::new(MemoryAuditSink::new());
     let throttle = LoginLimiter::default_limiter();
     let mfa_challenges = MfaChallengeManager::default_manager();
@@ -605,6 +1175,7 @@ pub fn app() -> App {
 
     let auth = AuthService::new()
         .with_sessions(sessions.clone())
+        .with_api_keys(api_keys.clone())
         .with_audit_sink(audit.clone());
 
     let state = DemoState {
@@ -612,6 +1183,7 @@ pub fn app() -> App {
         hasher,
         sessions,
         refresh,
+        api_keys,
         throttle,
         mfa_challenges,
         mfa_factors: Arc::new(RwLock::new(HashMap::new())),
@@ -639,11 +1211,20 @@ pub fn app() -> App {
             list_todos,
             create_todo,
             delete_todo,
+            admin_summary,
+            admin_users,
+            admin_sessions,
+            admin_revoke_session,
+            admin_refresh_families,
+            admin_revoke_refresh_family,
             admin_audit,
+            admin_api_keys,
+            admin_create_api_key,
+            admin_revoke_api_key,
         ])
-        .openapi("Sefir Secure API Example", "0.3.0")
+        .openapi("Sefir Secure API Example", "0.4.0")
         .openapi_description(
-            "Local demo of sessions, CSRF, MFA (TOTP + recovery codes), refresh rotation with reuse detection, RBAC, ownership checks, and audit events.",
+            "Local demo of sessions, CSRF, MFA (TOTP + recovery codes), refresh rotation with reuse detection and linked-session revocation, admin panel APIs, API keys, RBAC, ownership checks, and audit events.",
         )
         .docs("/docs")
 }
