@@ -9,6 +9,7 @@ members = [
     "crates/sefir-openapi",
     "crates/sefir-security",
     "examples/hello",
+    "examples/secure-api",
     "examples/todo",
 ]
 

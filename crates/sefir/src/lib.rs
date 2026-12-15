@@ -54,11 +54,13 @@ mod test_client;
 pub use app::{App, ProductionConfigError};
 #[cfg(feature = "auth")]
 pub use sefir_auth::{
-    API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, AuthContext, AuthError, AuthMethod,
-    AuthService, AuthUser, CSRF_HEADER, DecodingKey, EncodingKey, IssuedApiKey, IssuedSession,
+    API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, AuditAction, AuditEvent,
+    AuditOutcome, AuditSink, AuthContext, AuthError, AuthMethod, AuthService, AuthUser,
+    CSRF_HEADER, DecodingKey, EncodingKey, IssuedApiKey, IssuedRefreshToken, IssuedSession,
     JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, MemoryApiKeyStore,
-    MemorySessionStore, OptionalAuthUser, PasswordHasher, Rbac, SessionConfig, SessionManager,
-    SessionRecord, SessionStore, TokenClaims,
+    MemoryAuditSink, MemoryRefreshTokenStore, MemorySessionStore, NoopAuditSink, OptionalAuthUser,
+    PasswordHasher, Rbac, RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord,
+    RefreshTokenStore, SessionConfig, SessionManager, SessionRecord, SessionStore, TokenClaims,
 };
 pub use sefir_core::{
     ApiError, ApiResult, FieldError, Json, Method, NoContent, PROBLEM_TYPE_BASE, Path,
@@ -75,9 +77,11 @@ pub mod prelude {
     pub use crate::{App, routes};
     #[cfg(feature = "auth")]
     pub use sefir_auth::{
-        ApiKeyManager, AuthService, AuthUser, CSRF_HEADER, EncodingKey, JwtAlgorithm, JwtConfig,
-        JwtIssuer, JwtIssuerConfig, JwtVerifier, MemoryApiKeyStore, MemorySessionStore,
-        OptionalAuthUser, PasswordHasher, Rbac, SessionConfig, SessionManager, SessionStore,
+        ApiKeyManager, AuditAction, AuditEvent, AuditOutcome, AuditSink, AuthMethod, AuthService,
+        AuthUser, CSRF_HEADER, EncodingKey, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig,
+        JwtVerifier, MemoryApiKeyStore, MemoryAuditSink, MemoryRefreshTokenStore,
+        MemorySessionStore, OptionalAuthUser, PasswordHasher, Rbac, RefreshConfig, RefreshRotation,
+        RefreshTokenManager, RefreshTokenStore, SessionConfig, SessionManager, SessionStore,
     };
     pub use sefir_core::{
         ApiError, ApiResult, Json, NoContent, Path, Query, Schema, Secret, State, Validate,

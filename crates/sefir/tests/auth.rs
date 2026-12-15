@@ -164,6 +164,7 @@ struct Fixture {
     issuer: JwtIssuer,
     admin_key: String,
     member_key: String,
+    audit: Arc<MemoryAuditSink>,
 }
 
 async fn fixture() -> Fixture {
@@ -218,10 +219,12 @@ async fn fixture() -> Fixture {
     )
     .expect("issuer");
 
+    let audit = Arc::new(MemoryAuditSink::new());
     let auth = AuthService::new()
         .with_sessions(sessions.clone())
         .with_api_keys(api_keys)
-        .with_jwt(verifier);
+        .with_jwt(verifier)
+        .with_audit_sink(audit.clone());
     let rbac = Rbac::new()
         .grant("member", "items:write")
         .grant("admin", "items:write")
@@ -253,6 +256,7 @@ async fn fixture() -> Fixture {
         issuer,
         admin_key,
         member_key,
+        audit,
     }
 }
 
@@ -289,6 +293,75 @@ fn assert_problem(response: &TestResponse, status: u16, code: &str) {
         Some("application/problem+json")
     );
     assert_eq!(response.json::<Value>()["code"], code);
+}
+
+#[tokio::test]
+async fn authentication_events_are_audited_without_credentials() {
+    let fixture = fixture().await;
+    let (cookie, csrf) = login(&fixture.client, "alice", "alice-password").await;
+    let session_token = cookie.split_once('=').expect("cookie pair").1.to_owned();
+
+    let me = fixture
+        .client
+        .get("/me")
+        .header("cookie", &cookie)
+        .send()
+        .await;
+    assert_eq!(me.status(), 200);
+
+    let missing_csrf = fixture
+        .client
+        .post("/items")
+        .header("cookie", &cookie)
+        .json(&json!({}))
+        .send()
+        .await;
+    assert_eq!(missing_csrf.status(), 403);
+
+    let bad_bearer = fixture.client.get("/me").bearer("bad-token").send().await;
+    assert_eq!(bad_bearer.status(), 401);
+
+    let api = fixture
+        .client
+        .get("/me")
+        .bearer(&fixture.admin_key)
+        .send()
+        .await;
+    assert_eq!(api.status(), 200);
+
+    let events = fixture.audit.events();
+    assert_eq!(events.len(), 4, "events: {events:?}");
+
+    assert_eq!(events[0].action, AuditAction::AuthenticationSucceeded);
+    assert_eq!(events[0].outcome, AuditOutcome::Success);
+    assert_eq!(events[0].subject.as_deref(), Some("user-a"));
+    assert_eq!(events[0].method, Some(AuthMethod::Session));
+
+    assert_eq!(events[1].action, AuditAction::CsrfFailed);
+    assert_eq!(events[1].outcome, AuditOutcome::Denied);
+    assert_eq!(events[1].subject.as_deref(), Some("user-a"));
+    assert_eq!(
+        events[1].reason.as_deref(),
+        Some("csrf_token_missing_or_invalid")
+    );
+
+    assert_eq!(events[2].action, AuditAction::AuthenticationFailed);
+    assert_eq!(events[2].outcome, AuditOutcome::Failure);
+    assert_eq!(events[2].method, Some(AuthMethod::Jwt));
+    assert_eq!(events[2].reason.as_deref(), Some("invalid_jwt"));
+
+    assert_eq!(events[3].action, AuditAction::AuthenticationSucceeded);
+    assert_eq!(events[3].method, Some(AuthMethod::ApiKey));
+    assert_eq!(events[3].subject.as_deref(), Some("service-admin"));
+
+    // Serialized audit output must never contain raw session/CSRF/API-key
+    // material or authorization headers.
+    let serialized = serde_json::to_string(&events).expect("events serialize");
+    assert!(!serialized.contains(&session_token));
+    assert!(!serialized.contains(&csrf));
+    assert!(!serialized.contains(&fixture.admin_key));
+    assert!(!serialized.contains("Bearer"));
+    assert!(!serialized.contains("alice-password"));
 }
 
 #[tokio::test]

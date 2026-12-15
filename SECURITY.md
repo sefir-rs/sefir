@@ -133,6 +133,27 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   over an explicit `Rbac` map, and `require_subject` for ownership checks.
   `OptionalAuthUser` still rejects presented-but-invalid credentials and CSRF
   failures. Invalid bearer tokens never fall back to a session cookie.
+- **Refresh tokens:** opaque 32-byte tokens stored only as SHA-256 hashes in
+  families. Each rotation atomically consumes the old token and inserts a new
+  token in the same family; replaying a consumed token revokes the entire
+  family and returns `401 session_expired` to the client (audited as
+  `refresh_reuse_detected`). Concurrent rotations fail closed: one wins and the
+  loser triggers family revocation. Expiry and per-token/family revocation are
+  enforced. See ADR-0007 for the store atomicity contract.
+- **Audit hooks:** `AuditSink` receives secret-free events
+  (`authentication_succeeded`, `authentication_failed`, `csrf_failed`, plus
+  application-emitted login/logout/refresh events). Events carry action,
+  outcome, timestamp, optional subject/method, and a stable reason code; no
+  field exists for passwords, tokens, cookies, or authorization headers. Tests
+  assert serialized audit output never contains session, CSRF, refresh, or API
+  key material. `MemoryAuditSink` is for tests/demos; production should provide
+  a durable, tamper-resistant sink.
+- **Secure API example:** `examples/secure-api` combines login, session cookie,
+  CSRF enforcement, refresh rotation with reuse detection, RBAC, ownership
+  checks, audit log access, and the security middleware; its end-to-end tests
+  cover cross-user access, CSRF failures, family revocation, logout, and audit
+  redaction. It is explicitly a local demo (in-memory, non-Secure cookie,
+  public demo passwords).
 - **Input validation and errors:** JSON, query, and path extraction failures
   return `application/problem+json`; content-type and size failures map to
   `415` and `413`. Derived validation limits string/collection lengths and
@@ -158,11 +179,14 @@ internet-facing hardened software:
   the route-level `security = "bearer"` option still adds only declarative
   OpenAPI metadata. Handlers that do not extract a principal are not
   authenticated or authorized automatically.
-- The auth release does **not** yet include OAuth2/OIDC flows, separate refresh
-  tokens with rotation/reuse detection, MFA/TOTP, audit-event sinks, database
-  or Redis-backed stores, or a dedicated `examples/secure-api`. In-memory
-  session and API-key stores are lost on restart and are not shared across
-  processes.
+- The auth release does **not** yet include OAuth2/OIDC flows, MFA/TOTP, or
+  database/Redis-backed session, refresh, and API-key stores. In-memory stores
+  are lost on restart and are not shared across processes. Refresh-token reuse
+  revokes refresh tokens in the family, but does not retroactively revoke
+  already-issued session cookies; keep session idle/absolute timeouts short
+  enough for your risk profile. The audit sink is a hook only: no durable,
+  tamper-evident sink ships with the framework, and `MemoryAuditSink` is for
+  tests/demos.
 - CSRF protection uses a per-session synchronizer token returned once in the
   session-creation response, not a double-submit cookie. Clients must keep it
   out of persistent web storage where possible and send it in `X-CSRF-Token`

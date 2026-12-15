@@ -12,11 +12,12 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 > limiting, panic catching, trusted-proxy handling, an optional SSRF-safe
 > outbound client, `Secret<T>`, and an initial production preflight), and the
 > v0.3 authentication core has landed: Argon2id passwords, asymmetric JWT/JWKS,
-> opaque sessions with CSRF protection, hashed API keys, and role/scope checks.
-> Still missing: OAuth2/OIDC flows, refresh-token rotation, MFA, audit sinks,
-> shared rate-limit/session stores, ZAP/fuzzing automation, and a complete
-> fail-closed production profile. Do not expose a Sefir app directly to the
-> public internet yet. See
+> opaque sessions with CSRF protection, hashed API keys, role/scope checks,
+> rotating refresh tokens with reuse detection, audit event sinks, and a
+> `examples/secure-api` walkthrough. Still missing: OAuth2/OIDC flows, MFA,
+> durable/Redis stores, ZAP/fuzzing automation, and a complete fail-closed
+> production profile. Do not expose a Sefir app directly to the public
+> internet yet. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
 ## Why Sefir?
@@ -131,11 +132,11 @@ cargo run -p sefir-example-todo
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
 | Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs (right-to-left `X-Forwarded-For`, single-value `X-Forwarded-Proto`). Feature `client`: `SafeHttpClient` with SSRF protections |
 | Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, or enabled interactive docs (initial check, not a full audit) |
-| Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`; `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `AuthUser`/`OptionalAuthUser` extractors, `Rbac`, `require_role`/`require_scope`/`require_permission`/`require_subject` |
+| Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`; `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `Rbac` + `AuthUser`/`OptionalAuthUser` extractors with explicit role/scope/permission/ownership helpers; rotating refresh tokens with atomic consume and family revocation on reuse; structured `AuditSink` hooks for auth success/failure/CSRF events |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
 | Features | `openapi` (default), `docs` (default, requires `openapi`), and `client` (optional SSRF-safe outbound HTTP). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
-| Examples | `examples/hello` and `examples/todo`, with end-to-end tests for CRUD, validation, error mapping, OpenAPI, and docs |
+| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), plus `examples/secure-api` (login, sessions, CSRF, refresh rotation + reuse detection, RBAC, ownership, audit log, rate limiting) with end-to-end tests and a curl walkthrough |
 | Hardening groundwork | Fuzz target sources in `fuzz/`, Criterion in-memory baseline in `docs/benchmarks/v0.1-in-memory.md`, release checklist in `docs/release-checklist.md` |
 
 ### Cargo features
@@ -224,11 +225,10 @@ These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
   Request decompression is not implemented, so there is no compressed-body
   path yet.
 - Remaining `sefir-auth` work (v0.3): OAuth2/OIDC authorization-code + PKCE
-  flow, separate refresh-token rotation with reuse detection, MFA/TOTP and
-  recovery codes, audit-event sinks, database/Redis-backed session and API-key
-  stores, a dedicated `examples/secure-api`, and the full auth attack matrix /
-  mutation-testing gate. Route-level `security = "bearer"` still only documents
-  OpenAPI metadata; enforcement comes from `AuthUser` extractors.
+  flow, MFA/TOTP and recovery codes, database/Redis-backed session, refresh,
+  and API-key stores, automatic Argon2 calibration, and the full auth attack
+  matrix / mutation-testing gate. Route-level `security = "bearer"` still only
+  documents OpenAPI metadata; enforcement comes from `AuthUser` extractors.
 - `sefir-data`: SQLx pools, transactions, migrations, pagination, idempotency
   and ETag helpers; Redis adapters.
 - `sefir-observe`: Prometheus/OpenTelemetry metrics and health endpoints.
@@ -315,6 +315,7 @@ crates/
 examples/
   hello/          minimal validated endpoint
   todo/           in-memory CRUD with end-to-end tests
+  secure-api/     login, sessions, CSRF, refresh rotation, RBAC, ownership, audit
 docs/
   adr/            architecture and policy decisions
   security/       threat model and security notes

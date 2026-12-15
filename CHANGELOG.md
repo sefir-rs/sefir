@@ -77,6 +77,18 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   - `App::auth(service)`, `TestRequest::bearer(...)`, and end-to-end tests for
     login failure uniformity, sessions, CSRF, JWT, API keys, RBAC, ownership,
     logout, and optional authentication.
+- Refresh tokens in `sefir-auth`: `RefreshTokenManager`, `RefreshConfig`,
+  `RefreshRotation`, `RefreshTokenStore`, `MemoryRefreshTokenStore`; hashed
+  opaque tokens in families, atomic consume on rotation, whole-family
+  revocation on reuse detection, fail-closed concurrent rotation, expiry and
+  family revocation.
+- Audit hooks in `sefir-auth`: `AuditSink`, `AuditEvent`, `AuditAction`,
+  `AuditOutcome`, `MemoryAuditSink`, `NoopAuditSink`; `AuthService::with_audit_sink`
+  emits secret-free authentication success/failure and CSRF events, and
+  `AuthService::emit` lets login/logout/refresh handlers add events.
+- `examples/secure-api`: in-memory demo API with login, sessions, CSRF,
+  rotating refresh tokens + reuse detection, RBAC, ownership checks, audit log,
+  rate limit, and end-to-end tests plus curl README.
 - ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client), and
   ADR-0007 (authentication model).
 

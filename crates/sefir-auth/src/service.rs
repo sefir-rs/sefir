@@ -1,6 +1,7 @@
 //! Request authentication service and Axum extractors.
 
 use std::ops::Deref;
+use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
 use http::request::Parts;
@@ -8,6 +9,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use sefir_core::{ApiError, SefirState};
 
 use crate::api_key::{API_KEY_PREFIX, ApiKeyManager};
+use crate::audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink};
 use crate::jwt::JwtVerifier;
 use crate::rbac::{AuthContext, AuthMethod, Rbac};
 use crate::session::SessionManager;
@@ -39,6 +41,7 @@ pub struct AuthService {
     sessions: Option<SessionManager>,
     jwt: Option<JwtVerifier>,
     api_keys: Option<ApiKeyManager>,
+    audit_sink: Option<Arc<dyn AuditSink>>,
 }
 
 impl std::fmt::Debug for AuthService {
@@ -47,6 +50,7 @@ impl std::fmt::Debug for AuthService {
             .field("sessions", &self.sessions.is_some())
             .field("jwt", &self.jwt.is_some())
             .field("api_keys", &self.api_keys.is_some())
+            .field("audit_sink", &self.audit_sink.is_some())
             .finish()
     }
 }
@@ -79,6 +83,49 @@ impl AuthService {
         self
     }
 
+    /// Attaches an audit sink that receives authentication outcomes.
+    ///
+    /// The service emits `authentication_succeeded`, `authentication_failed`,
+    /// and `csrf_failed` events without tokens, cookies, or passwords. Login,
+    /// logout, and refresh handlers can emit their own events through
+    /// [`AuthService::emit`].
+    #[must_use]
+    pub fn with_audit_sink(mut self, sink: Arc<dyn AuditSink>) -> Self {
+        self.audit_sink = Some(sink);
+        self
+    }
+
+    /// Emits an application-defined audit event through the configured sink.
+    pub fn emit(&self, event: AuditEvent) {
+        if let Some(sink) = &self.audit_sink {
+            sink.record(event);
+        }
+    }
+
+    fn record(
+        &self,
+        action: AuditAction,
+        outcome: AuditOutcome,
+        subject: Option<&str>,
+        method: Option<AuthMethod>,
+        reason: Option<&str>,
+    ) {
+        let Some(sink) = &self.audit_sink else {
+            return;
+        };
+        let mut event = AuditEvent::new(action, outcome);
+        if let Some(subject) = subject {
+            event = event.with_subject(subject);
+        }
+        if let Some(method) = method {
+            event = event.with_method(method);
+        }
+        if let Some(reason) = reason {
+            event = event.with_reason(reason);
+        }
+        sink.record(event);
+    }
+
     /// Authenticates a request from its headers and method.
     ///
     /// Returns `Ok(None)` when no credential was presented. Returns `401`
@@ -91,24 +138,81 @@ impl AuthService {
     /// Returns client-safe [`ApiError`] values as described above.
     pub async fn authenticate(&self, parts: &mut Parts) -> Result<Option<AuthContext>, ApiError> {
         if let Some(value) = parts.headers.get(header::AUTHORIZATION) {
-            let value = value.to_str().map_err(|_| unauthorized())?;
-            let (scheme, token) = value.split_once(' ').ok_or_else(unauthorized)?;
+            let Ok(value) = value.to_str() else {
+                self.record(
+                    AuditAction::AuthenticationFailed,
+                    AuditOutcome::Failure,
+                    None,
+                    None,
+                    Some("malformed_authorization"),
+                );
+                return Err(unauthorized());
+            };
+            let Some((scheme, token)) = value.split_once(' ') else {
+                self.record(
+                    AuditAction::AuthenticationFailed,
+                    AuditOutcome::Failure,
+                    None,
+                    None,
+                    Some("malformed_authorization"),
+                );
+                return Err(unauthorized());
+            };
             if !scheme.eq_ignore_ascii_case("bearer")
                 || token.is_empty()
                 || token.contains(char::is_whitespace)
             {
+                self.record(
+                    AuditAction::AuthenticationFailed,
+                    AuditOutcome::Failure,
+                    None,
+                    None,
+                    Some("malformed_authorization"),
+                );
                 return Err(unauthorized());
             }
 
             if token.starts_with(API_KEY_PREFIX) {
                 let Some(manager) = &self.api_keys else {
+                    self.record(
+                        AuditAction::AuthenticationFailed,
+                        AuditOutcome::Failure,
+                        None,
+                        Some(AuthMethod::ApiKey),
+                        Some("api_keys_disabled"),
+                    );
                     return Err(unauthorized());
                 };
-                let record = manager
-                    .verify(token)
-                    .await
-                    .map_err(ApiError::internal_from)?
-                    .ok_or_else(unauthorized)?;
+                let record = match manager.verify(token).await {
+                    Ok(Some(record)) => record,
+                    Ok(None) => {
+                        self.record(
+                            AuditAction::AuthenticationFailed,
+                            AuditOutcome::Failure,
+                            None,
+                            Some(AuthMethod::ApiKey),
+                            Some("invalid_api_key"),
+                        );
+                        return Err(unauthorized());
+                    }
+                    Err(error) => {
+                        self.record(
+                            AuditAction::AuthenticationFailed,
+                            AuditOutcome::Failure,
+                            None,
+                            Some(AuthMethod::ApiKey),
+                            Some("api_key_store_error"),
+                        );
+                        return Err(ApiError::internal_from(error));
+                    }
+                };
+                self.record(
+                    AuditAction::AuthenticationSucceeded,
+                    AuditOutcome::Success,
+                    Some(&record.subject),
+                    Some(AuthMethod::ApiKey),
+                    None,
+                );
                 return Ok(Some(AuthContext {
                     subject: record.subject,
                     roles: record.roles,
@@ -119,15 +223,36 @@ impl AuthService {
             }
 
             let Some(verifier) = &self.jwt else {
+                self.record(
+                    AuditAction::AuthenticationFailed,
+                    AuditOutcome::Failure,
+                    None,
+                    Some(AuthMethod::Jwt),
+                    Some("jwt_disabled"),
+                );
                 return Err(unauthorized());
             };
             let claims = match verifier.verify(token) {
                 Ok(claims) => claims,
                 Err(error) => {
                     tracing::debug!(%error, "JWT authentication failed");
+                    self.record(
+                        AuditAction::AuthenticationFailed,
+                        AuditOutcome::Failure,
+                        None,
+                        Some(AuthMethod::Jwt),
+                        Some("invalid_jwt"),
+                    );
                     return Err(unauthorized());
                 }
             };
+            self.record(
+                AuditAction::AuthenticationSucceeded,
+                AuditOutcome::Success,
+                Some(&claims.sub),
+                Some(AuthMethod::Jwt),
+                None,
+            );
             return Ok(Some(AuthContext {
                 subject: claims.sub,
                 roles: claims.roles,
@@ -143,17 +268,40 @@ impl AuthService {
         let Some(token) = sessions.extract_token(&parts.headers) else {
             return Ok(None);
         };
-        let Some(record) = sessions
-            .authenticate(&token)
-            .await
-            .map_err(ApiError::internal_from)?
-        else {
-            return Ok(None);
+        let record = match sessions.authenticate(&token).await {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                self.record(
+                    AuditAction::AuthenticationFailed,
+                    AuditOutcome::Failure,
+                    None,
+                    Some(AuthMethod::Session),
+                    Some("invalid_session"),
+                );
+                return Ok(None);
+            }
+            Err(error) => {
+                self.record(
+                    AuditAction::AuthenticationFailed,
+                    AuditOutcome::Failure,
+                    None,
+                    Some(AuthMethod::Session),
+                    Some("session_store_error"),
+                );
+                return Err(ApiError::internal_from(error));
+            }
         };
 
         if requires_csrf(&parts.method) {
             let presented = single_header(&parts.headers, CSRF_HEADER);
             if !presented.is_some_and(|token| sessions.verify_csrf(&record, token)) {
+                self.record(
+                    AuditAction::CsrfFailed,
+                    AuditOutcome::Denied,
+                    Some(&record.subject),
+                    Some(AuthMethod::Session),
+                    Some("csrf_token_missing_or_invalid"),
+                );
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "csrf_failed",
@@ -162,6 +310,13 @@ impl AuthService {
             }
         }
 
+        self.record(
+            AuditAction::AuthenticationSucceeded,
+            AuditOutcome::Success,
+            Some(&record.subject),
+            Some(AuthMethod::Session),
+            None,
+        );
         Ok(Some(AuthContext {
             subject: record.subject,
             roles: record.roles,

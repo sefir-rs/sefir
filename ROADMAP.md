@@ -103,14 +103,22 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       cookies; end-to-end session/CSRF/JWT/API-key/RBAC/ownership tests.
 - [ ] Automatic Argon2 parameter calibration at startup (currently defaults
       meet OWASP minimums and must be tuned manually).
-- [ ] Separate refresh-token rotation with reuse detection (sessions currently
-      use sliding idle + absolute expiry without refresh tokens).
+- [x] Rotating refresh tokens: hashed opaque tokens in families, atomic
+      consume on rotation, reuse detection revoking the whole family,
+      fail-closed concurrent-rotation handling, expiry and family revocation.
+- [x] Audit-event hooks: `AuditSink`, secret-free `AuditEvent`, automatic
+      auth success/failure/CSRF events, `MemoryAuditSink`/`NoopAuditSink`, and
+      redaction tests.
+- [x] `examples/secure-api`: login, session cookie, CSRF, refresh rotation +
+      reuse detection, RBAC, ownership checks, admin-only audit log, security
+      middleware, curl walkthrough, and end-to-end tests.
 - [ ] OAuth2/OIDC authorization code + PKCE with state and nonce validation,
       using `SafeHttpClient` for JWKS/token endpoints.
-- [ ] MFA/TOTP and recovery codes; audit-event hooks; account lockout /
-      credential-stuffing integration in the example; DB/Redis-backed stores.
-- [ ] `examples/secure-api` combining ownership checks, CSRF, sessions, rate
-      limiting, login throttling, and audit hooks.
+- [ ] MFA/TOTP and recovery codes; account lockout / per-account login
+      throttling in the example; DB/Redis-backed session, refresh, and API-key
+      stores; durable production audit sink.
+- [ ] Revoke linked sessions when refresh-token reuse is detected (current
+      revocation covers the refresh family only); session/refresh linkage.
 
 **Gate:** full auth attack matrix (algorithm confusion, `alg:none`, forged
 `kid`, stale tokens, audience mismatch, session fixation, CSRF, IDOR, refresh

@@ -139,13 +139,33 @@ also needs to remain usable without a specific database.
   security-critical network call to token parsing. Callers refresh explicitly
   using a client with its own SSRF policy.
 
+## Refresh-token rotation and audit hooks (extension)
+
+- `RefreshTokenManager` issues opaque 32-byte refresh tokens stored only as
+  SHA-256 hashes in families. Rotation inserts the replacement first, then
+  atomically consumes the old token through `RefreshTokenStore::consume`
+  (compare-and-set). If the old token is already consumed (replay) or loses a
+  concurrent rotation race, the whole family is revoked and `ReuseDetected` is
+  returned. Expiry and per-token/family revocation return `Invalid`. Linked
+  session cookies are not retroactively revoked on refresh reuse in this
+  release.
+- `AuditSink` receives secret-free `AuditEvent` values. `AuthService` emits
+  auth success/failure and CSRF events automatically; login/logout/refresh
+  handlers emit their own events via `AuthService::emit` or the sink. Events
+  have no field for credentials and tests assert serialized output contains no
+  session, CSRF, refresh, or API-key material. `MemoryAuditSink` is for tests
+  and demos only.
+- `examples/secure-api` wires these pieces together as an in-memory local demo
+  with an end-to-end test suite.
+
 ## Consequences
 
 - The current release implements authentication, sessions, CSRF, JWT/JWKS,
-  API keys, and basic RBAC. It does **not** yet implement OAuth2/OIDC flows,
-  separate refresh-token rotation with reuse detection, MFA/TOTP, audit event
-  sinks, Redis/DB stores, or a dedicated `secure-api` example. Those remain
-  roadmap items and must not be claimed as present.
+  API keys, rotating refresh tokens with reuse detection, audit hooks, and
+  basic RBAC, plus a local `secure-api` example. It does **not** yet implement
+  OAuth2/OIDC flows, MFA/TOTP, durable DB/Redis stores, automatic Argon2
+  calibration, per-account login lockout, or revoking linked sessions on
+  refresh reuse. Those remain roadmap items and must not be claimed as present.
 - The CSRF token is returned in the login response body and must be kept out of
   persistent web storage by clients where possible; XSS remains able to act as
   the user, as with any browser session design.

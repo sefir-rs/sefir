@@ -1,0 +1,90 @@
+# Secure API example
+
+A small in-memory Todo API that demonstrates Sefir's authentication and
+authorization pieces together:
+
+- Argon2id password verification with dummy verification for unknown users
+- Opaque session cookie (`HttpOnly`, `SameSite=Lax`, local-development config)
+- Per-session CSRF token required in `X-CSRF-Token` for unsafe methods
+- Refresh-token rotation with **reuse detection**: replaying a consumed token
+  revokes the whole token family
+- RBAC (`member`, `viewer`, `admin`) and ownership checks (`404` for another
+  user's todo, so existence is not disclosed)
+- Auth audit events (`login_succeeded`, `authentication_succeeded`,
+  `csrf_failed`, `refresh_reuse_detected`, ...), readable by admins
+- Security middleware: host allowlist, security headers, request IDs, body
+  limits, timeout, global rate limit, panic catching
+- OpenAPI document and Scalar docs page
+
+> **Demo only.** Stores are in-memory, cookies are not `Secure`, demo passwords
+> are public, and the docs page is enabled. Do not deploy this file as-is.
+
+## Run
+
+```bash
+cargo run -p sefir-example-secure-api
+```
+
+Open <http://127.0.0.1:3000/docs>. Demo accounts:
+
+| Username | Password | Roles |
+|---|---|---|
+| `alice` | `alice-demo-password` | `member` |
+| `bob` | `bob-demo-password` | `member` |
+| `viewer` | `viewer-demo-password` | `viewer` (read-only) |
+| `admin` | `admin-demo-password` | `admin` |
+
+## Walkthrough (curl + jq)
+
+```bash
+BASE=http://127.0.0.1:3000
+JAR=/tmp/sefir-demo.cookies
+
+# 1. Log in. Keep csrfToken and refreshToken out of logs in real clients.
+LOGIN=$(curl -sS -c "$JAR" -X POST "$BASE/auth/login" \
+  -H 'content-type: application/json' \
+  -d '{"username":"alice","password":"alice-demo-password"}')
+CSRF=$(printf '%s' "$LOGIN" | jq -r .csrfToken)
+REFRESH1=$(printf '%s' "$LOGIN" | jq -r .refreshToken)
+
+# 2. Create a todo. Session cookies alone are not enough: CSRF is required.
+TODO_ID=$(curl -sS -b "$JAR" -X POST "$BASE/todos" \
+  -H 'content-type: application/json' \
+  -H "x-csrf-token: $CSRF" \
+  -d '{"title":"Buy milk"}' | jq -r .id)
+
+# 3. List only your own todos (safe GET needs no CSRF token).
+curl -sS -b "$JAR" "$BASE/todos" | jq
+
+# 4. Rotate the refresh token and start a fresh session.
+REFRESH_RESPONSE=$(curl -sS -c "$JAR" -X POST "$BASE/auth/refresh" \
+  -H 'content-type: application/json' \
+  -d "{\"refreshToken\":\"$REFRESH1\"}")
+REFRESH2=$(printf '%s' "$REFRESH_RESPONSE" | jq -r .refreshToken)
+CSRF=$(printf '%s' "$REFRESH_RESPONSE" | jq -r .csrfToken)
+
+# 5. Replay the consumed refresh token -> 401 session_expired, and the whole
+#    family (including REFRESH2) is revoked.
+curl -sS -i -X POST "$BASE/auth/refresh" -H 'content-type: application/json' \
+  -d "{\"refreshToken\":\"$REFRESH1\"}"
+curl -sS -i -X POST "$BASE/auth/refresh" -H 'content-type: application/json' \
+  -d "{\"refreshToken\":\"$REFRESH2\"}"
+
+# 6. Log out (CSRF required); the session cookie is cleared and revoked.
+curl -sS -b "$JAR" -X POST "$BASE/auth/logout" -H "x-csrf-token: $CSRF"
+```
+
+Notes:
+
+- Refresh tokens are returned in the JSON body to keep the flow explicit for
+  API clients. Browser clients should prefer an `HttpOnly` cookie for refresh
+  tokens once a CSRF strategy for the refresh endpoint is added; treat the
+  returned tokens like passwords.
+- Logout revokes the current session; clients must discard their refresh token.
+  Revoking a refresh family on logout-all is available through
+  `RefreshTokenManager::revoke_family`.
+- For production, replace in-memory stores with database-backed
+  `SessionStore`/`RefreshTokenStore` implementations, use
+  `SessionConfig::default()` (secure `__Host-` cookies) behind HTTPS, configure
+  real host allowlists, remove `.docs(...)` or protect it, and call
+  `app.validate_production()`.
