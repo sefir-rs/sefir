@@ -236,15 +236,16 @@ These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 - Remaining v0.2 work: Redis/shared rate-limit storage, multipart/streaming
   upload limits, RFC 7239 `Forwarded` parsing, a client-IP extension for
   handlers, ZAP/fuzz automation, and a more complete fail-closed production
-  profile (it currently checks only host allowlist, timeout, and docs).
-  Request decompression is not implemented, so there is no compressed-body
-  path yet.
+  profile (the preflight checks host allowlist, timeout, rate limit,
+  CSP/nosniff/HSTS, HTTPS detection, and docs, but not auth/config secrets or
+  debug settings yet). Request decompression is not implemented, so there is
+  no compressed-body path yet.
 - Remaining `sefir-auth` work (v0.3): a built-in MFA login helper beyond the
   `secure-api` example (encrypted secret storage, recent-reauth enrollment),
-  database/Redis-backed session, refresh, and API-key stores, automatic Argon2
-  calibration, provider refresh-token/back-channel logout handling, OIDC
-  application callback routes with live provider tests, and the full auth
-  attack matrix / mutation-testing gate.
+  database/Redis-backed session, refresh, and API-key stores, provider
+  refresh-token/back-channel logout handling, OIDC application callback routes
+  with live provider tests, and the full auth attack matrix / mutation-testing
+  gate.
   Route-level `security = "bearer"` still only documents OpenAPI metadata;
   enforcement comes from `AuthUser` extractors.
 - `sefir-data`: SQLx pools, transactions, migrations, pagination, idempotency
