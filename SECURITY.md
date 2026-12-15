@@ -102,13 +102,21 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   requires explicit `expose_secret()` for access, and zeroizes the inner value
   on drop via `zeroize`.
 - **Production preflight:** `App::validate_production()` fails on an empty host
-  allowlist, a disabled request timeout, or enabled interactive docs. This is
-  an initial preflight, not a complete production audit.
+  allowlist, a disabled request timeout, disabled global rate limiting,
+  disabled Content-Security-Policy or X-Content-Type-Options, disabled/zero
+  HSTS, missing HTTPS detection (`assume_https(true)` or `trusted_proxies`),
+  or enabled interactive docs. This is a preflight, not a complete production
+  audit; it does not inspect TLS termination, secrets, authentication policy,
+  or edge protections.
 - **Passwords (`sefir-auth`):** Argon2id v0x13 via the RustCrypto `argon2`
   crate; `PasswordHasher::new` rejects parameters below OWASP minimums (19 MiB,
   2 iterations, at least one lane, 32-byte output). Unique salts, embedded-param
   verification, `verify_or_dummy` for unknown-user timing equalization, and
-  `needs_rehash` for transparent upgrades.
+  `needs_rehash` for transparent upgrades. `PasswordHasher::calibrated` /
+  `calibrated_default` tune iterations upward (bounded by configured maximum)
+  against a target hash duration on the current CPU with fixed memory, never
+  going below OWASP minimums; the target is a CPU-time goal and must be
+  re-measured for the production CPU class.
 - **JWTs:** asymmetric algorithms only (RS/PS/ES/EdDSA); HMAC and `none` are
   rejected. Header `alg` must be allowlisted and equal the matching JWKS key's
   algorithm; a non-empty `kid` is required; embedded-key headers (`jwk`, `jku`,

@@ -249,12 +249,28 @@ async fn cors_preflight_and_actual_requests_work_through_app() {
     assert_eq!(denied.header("x-content-type-options"), Some("nosniff"));
 }
 
+fn production_security() -> Security {
+    Security::new()
+        .allowed_hosts(["api.example.com"])
+        .headers(HeaderPolicy {
+            hsts: Some(Hsts::new(Duration::from_secs(365 * 24 * 60 * 60))),
+            ..HeaderPolicy::default()
+        })
+        .assume_https(true)
+        .rate_limit(RateLimit::new(120, Duration::from_secs(60)))
+}
+
 #[test]
-fn production_preflight_requires_hosts_timeout_and_no_docs() {
+fn production_preflight_requires_hardened_security_and_no_docs() {
     let default_app = base_app();
     let issues = default_app.production_issues();
-    assert_eq!(issues.len(), 1);
-    assert!(issues[0].contains("allowed_hosts"));
+    assert_eq!(issues.len(), 4, "{issues:?}");
+    for expected in ["allowed_hosts", "rate limiting", "HSTS", "HTTPS detection"] {
+        assert!(
+            issues.iter().any(|issue| issue.contains(expected)),
+            "missing `{expected}` issue in {issues:?}"
+        );
+    }
     let error = default_app
         .validate_production()
         .expect_err("default app is not production-ready");
@@ -264,25 +280,97 @@ fn production_preflight_requires_hosts_timeout_and_no_docs() {
             .contains("refusing production configuration")
     );
     assert!(error.to_string().contains("allowed_hosts"));
-    assert_eq!(error.issues().len(), 1);
+    assert_eq!(error.issues().len(), 4);
 
-    let hardened = base_app().security(Security::new().allowed_hosts(["api.example.com"]));
-    assert!(hardened.production_issues().is_empty());
+    let hardened = base_app().security(production_security());
+    assert!(
+        hardened.production_issues().is_empty(),
+        "{:?}",
+        hardened.production_issues()
+    );
     assert!(hardened.validate_production().is_ok());
 
-    let no_timeout = base_app().security(
-        Security::new()
-            .allowed_hosts(["api.example.com"])
-            .disable_request_timeout(),
+    // A trusted-proxy TLS setup is also accepted as HTTPS detection.
+    let behind_proxy = production_security()
+        .assume_https(false)
+        .trusted_proxies(["127.0.0.1/32"]);
+    assert!(
+        base_app()
+            .security(behind_proxy)
+            .production_issues()
+            .is_empty()
     );
+
+    let no_timeout = base_app().security(production_security().disable_request_timeout());
     let issues = no_timeout.production_issues();
     assert_eq!(issues.len(), 1);
     assert!(issues[0].contains("request timeout"));
 
+    let no_rate_limit = base_app().security(
+        Security::new()
+            .allowed_hosts(["api.example.com"])
+            .headers(HeaderPolicy {
+                hsts: Some(Hsts::new(Duration::from_secs(31_536_000))),
+                ..HeaderPolicy::default()
+            })
+            .assume_https(true),
+    );
+    let issues = no_rate_limit.production_issues();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("rate limiting"));
+
+    let no_headers = base_app().security(
+        Security::new()
+            .allowed_hosts(["api.example.com"])
+            .headers(HeaderPolicy {
+                content_security_policy: None,
+                x_content_type_options: None,
+                hsts: None,
+                ..HeaderPolicy::default()
+            })
+            .assume_https(true)
+            .rate_limit(RateLimit::new(120, Duration::from_secs(60))),
+    );
+    let issues = no_headers.production_issues();
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("Content-Security-Policy"))
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("X-Content-Type-Options"))
+    );
+    assert!(issues.iter().any(|issue| issue.contains("HSTS")));
+
+    let zero_hsts = base_app().security(
+        Security::new()
+            .allowed_hosts(["api.example.com"])
+            .headers(HeaderPolicy {
+                hsts: Some(Hsts::new(Duration::ZERO)),
+                ..HeaderPolicy::default()
+            })
+            .assume_https(true)
+            .rate_limit(RateLimit::new(120, Duration::from_secs(60))),
+    );
+    assert!(
+        zero_hsts
+            .production_issues()
+            .iter()
+            .any(|issue| issue.contains("HSTS"))
+    );
+
+    let no_https_detection = base_app().security(production_security().assume_https(false));
+    let issues = no_https_detection.production_issues();
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].contains("HTTPS detection"));
+
     #[cfg(feature = "openapi")]
     {
         let with_docs = base_app()
-            .security(Security::new().allowed_hosts(["api.example.com"]))
+            .security(production_security())
             .openapi("Production Test", "1.0.0")
             .docs("/docs");
         let issues = with_docs.production_issues();

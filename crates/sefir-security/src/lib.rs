@@ -336,11 +336,17 @@ impl Security {
     /// Currently reported:
     ///
     /// - `allowed_hosts` is empty (any `Host` header is accepted);
-    /// - the request timeout is disabled.
+    /// - the request timeout is disabled;
+    /// - no global rate limit is configured;
+    /// - Content-Security-Policy or X-Content-Type-Options is disabled;
+    /// - HSTS is disabled or has `max-age=0`;
+    /// - HTTPS detection is not configured (`assume_https(true)` or
+    ///   `trusted_proxies`), so HSTS would never be emitted.
     ///
-    /// This is an initial production preflight. It does not replace review of
-    /// TLS termination, docs exposure, secrets, authentication policy, or
-    /// edge protections.
+    /// This is a production preflight. It does not replace review of TLS
+    /// termination, docs exposure, secrets, authentication policy, or edge
+    /// protections; see [`crate::Security::rate_limit`] for process-local
+    /// limiter limits.
     #[must_use]
     pub fn production_issues(&self) -> Vec<&'static str> {
         let mut issues = Vec::new();
@@ -352,6 +358,34 @@ impl Security {
         if self.request_timeout.is_none() {
             issues.push(
                 "request timeout is disabled; enable Security::request_timeout for production",
+            );
+        }
+        if self.rate_limit.is_none() {
+            issues.push("rate limiting is disabled; configure Security::rate_limit for production");
+        }
+        if self.headers.content_security_policy.is_none() {
+            issues.push(
+                "Content-Security-Policy is disabled; configure HeaderPolicy::content_security_policy for production",
+            );
+        }
+        if self.headers.x_content_type_options.is_none() {
+            issues.push(
+                "X-Content-Type-Options is disabled; configure HeaderPolicy::x_content_type_options to nosniff for production",
+            );
+        }
+        if self
+            .headers
+            .hsts
+            .as_ref()
+            .is_none_or(|hsts| hsts.max_age_secs == 0)
+        {
+            issues.push(
+                "HSTS is disabled or has max-age=0; configure HeaderPolicy::hsts for production",
+            );
+        }
+        if !self.assume_https && self.trusted_proxies.is_empty() {
+            issues.push(
+                "HTTPS detection is not configured; set Security::assume_https(true) behind a TLS proxy or configure Security::trusted_proxies so HSTS is emitted",
             );
         }
         issues

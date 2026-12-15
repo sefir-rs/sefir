@@ -117,6 +117,18 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   challenge without a cookie; end-to-end test covers enrollment, CSRF,
   single-use challenge, TOTP replay rejection, recovery-code normalization and
   reuse rejection, audit actions, and secret-free audit output.
+- Argon2id calibration: `Argon2Calibration` (target duration, fixed memory,
+  iteration bounds, parallelism) with `PasswordHasher::calibrated` and
+  `calibrated_default`; validates settings, measures real hashes upward from
+  minimum iterations, stops at the bound if the target is unreachable, and
+  never returns parameters below OWASP minimums; unit tests cover invalid
+  settings, minimum clamp, and bounded search.
+- Expanded `Security::production_issues` / `App::validate_production`: now
+  also refuses missing global rate limiting, disabled Content-Security-Policy
+  or X-Content-Type-Options, disabled or zero-max-age HSTS, and missing HTTPS
+  detection (`assume_https(true)` or `trusted_proxies`); `trusted_proxies`
+  alone is accepted as HTTPS detection. Tests cover each failure and the
+  hardened/behind-proxy passing configurations.
 - Session/refresh linkage: `RefreshTokenManager::with_sessions`,
   `issue_with_session[_at]`, `rotate_with_session[_at]`,
   `LinkedRefreshRotation`, `IssuedSessionTokens`, `session_id` on
@@ -127,7 +139,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   tests verify pre-rotation cookies die and reuse kills the active session.
 - ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client),
   ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
-  and ADR-0009 (MFA helpers and per-account login throttling).
+  ADR-0009 (MFA helpers and per-account login throttling), and ADR-0010
+  (Argon2id parameter calibration).
 
 ### Changed
 

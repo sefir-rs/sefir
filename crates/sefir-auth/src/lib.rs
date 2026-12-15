@@ -37,7 +37,9 @@ pub use oidc::{
     Audience, IdTokenClaims, OidcAuthorization, OidcClient, OidcClientBuilder, OidcError,
     OidcIdentity, OidcLoginTransaction, OidcProviderMetadata,
 };
-pub use password::{MIN_ITERATIONS, MIN_MEMORY_KIB, MIN_OUTPUT_BYTES, PasswordHasher};
+pub use password::{
+    Argon2Calibration, MIN_ITERATIONS, MIN_MEMORY_KIB, MIN_OUTPUT_BYTES, PasswordHasher,
+};
 pub use rbac::{AuthContext, AuthMethod, Rbac};
 pub use refresh::{
     IssuedRefreshToken, IssuedSessionTokens, LinkedRefreshRotation, MemoryRefreshTokenStore,

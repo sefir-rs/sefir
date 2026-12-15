@@ -168,9 +168,9 @@ also needs to remain usable without a specific database.
 - The current release implements authentication, sessions, CSRF, JWT/JWKS,
   API keys, rotating refresh tokens with reuse detection and linked-session
   revocation, audit hooks, and basic RBAC, plus a local `secure-api` example.
-  OIDC, MFA, and per-account login throttling are documented in ADR-0008 and
-  ADR-0009. Durable DB/Redis stores and automatic Argon2 calibration remain
-  roadmap items and must not be claimed as present.
+  OIDC, MFA, per-account login throttling, and Argon2 calibration are
+  documented in ADR-0008, ADR-0009, and ADR-0010. Durable DB/Redis stores
+  remain roadmap items and must not be claimed as present.
 - The CSRF token is returned in the login response body and must be kept out of
   persistent web storage by clients where possible; XSS remains able to act as
   the user, as with any browser session design.

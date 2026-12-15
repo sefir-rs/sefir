@@ -1,5 +1,7 @@
 //! Argon2id password hashing with OWASP-minimum parameters.
 
+use std::time::{Duration, Instant};
+
 use argon2::password_hash::PasswordHasher as _;
 use argon2::password_hash::PasswordVerifier as _;
 use argon2::password_hash::phc::PasswordHash;
@@ -14,6 +16,65 @@ pub const MIN_MEMORY_KIB: u32 = 19 * 1024;
 pub const MIN_ITERATIONS: u32 = 2;
 /// Minimum output length in bytes accepted by [`PasswordHasher::new`].
 pub const MIN_OUTPUT_BYTES: usize = 32;
+
+/// Bounds used by [`PasswordHasher::calibrated`] to tune Argon2id iterations
+/// for a target hash duration on the current machine.
+///
+/// Calibration fixes the memory cost at `memory_kib` and increases the
+/// iteration count from [`MIN_ITERATIONS`] up to `max_iterations` until one
+/// hash takes at least `target`. If even `max_iterations` stays below the
+/// target, the hasher with `max_iterations` is returned; if the minimum
+/// parameters already exceed the target, the minimum is kept (never below
+/// OWASP minimums). The target is a CPU-time goal, not a security guarantee;
+/// calibrate in production's CPU class and re-check after hardware changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Argon2Calibration {
+    /// Desired minimum duration for one password hash (default 250 ms).
+    pub target: Duration,
+    /// Fixed memory cost in KiB (default 64 MiB; must be at least 19 MiB).
+    pub memory_kib: u32,
+    /// Upper bound for the iterations search (default 10; at least 2, at most 100).
+    pub max_iterations: u32,
+    /// Parallelism lanes (default 1; must be at least 1).
+    pub parallelism: u32,
+}
+
+impl Default for Argon2Calibration {
+    fn default() -> Self {
+        Self {
+            target: Duration::from_millis(250),
+            memory_kib: 64 * 1024,
+            max_iterations: 10,
+            parallelism: 1,
+        }
+    }
+}
+
+impl Argon2Calibration {
+    fn validate(&self) -> Result<(), AuthError> {
+        if self.target.is_zero() {
+            return Err(AuthError::Config(
+                "Argon2 calibration target must be positive".to_owned(),
+            ));
+        }
+        if self.memory_kib < MIN_MEMORY_KIB {
+            return Err(AuthError::Config(format!(
+                "Argon2 calibration memory_kib must be at least {MIN_MEMORY_KIB} KiB"
+            )));
+        }
+        if self.max_iterations < MIN_ITERATIONS || self.max_iterations > 100 {
+            return Err(AuthError::Config(
+                "Argon2 calibration max_iterations must be between 2 and 100".to_owned(),
+            ));
+        }
+        if self.parallelism == 0 {
+            return Err(AuthError::Config(
+                "Argon2 calibration parallelism must be at least 1".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Argon2id password hasher with timing-normalized verification helpers.
 ///
@@ -178,6 +239,61 @@ impl PasswordHasher {
     pub fn params(&self) -> Params {
         self.params.clone()
     }
+
+    /// Calibrates Argon2id parameters for the current CPU using
+    /// [`Argon2Calibration::default`] (250 ms target, 64 MiB memory, 1–10
+    /// iterations).
+    ///
+    /// This performs repeated real hashes (potentially up to `max_iterations`),
+    /// so call it once at startup, not per request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for invalid settings or
+    /// [`AuthError::Password`] if the measurement hash fails.
+    pub fn calibrated_default() -> Result<Self, AuthError> {
+        Self::calibrated(Argon2Calibration::default())
+    }
+
+    /// Calibrates Argon2id parameters for the current CPU using `settings`.
+    ///
+    /// Fixes memory at `settings.memory_kib`, then measures one hash for each
+    /// iteration count from 2 upward until the measured time reaches
+    /// `settings.target` or `settings.max_iterations` is reached. Returns a
+    /// hasher with the selected parameters (always at or above OWASP
+    /// minimums) and a valid dummy hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for invalid settings or
+    /// [`AuthError::Password`] if a measurement hash fails.
+    pub fn calibrated(settings: Argon2Calibration) -> Result<Self, AuthError> {
+        settings.validate()?;
+        let mut selected: Option<Params> = None;
+        for iterations in MIN_ITERATIONS..=settings.max_iterations {
+            let params = Params::new(
+                settings.memory_kib,
+                iterations,
+                settings.parallelism,
+                Some(MIN_OUTPUT_BYTES),
+            )
+            .map_err(|error| AuthError::Config(format!("invalid Argon2 parameters: {error}")))?;
+            let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params.clone());
+            let start = Instant::now();
+            argon2
+                .hash_password(b"sefir-argon2-calibration-sample")
+                .map_err(|error| AuthError::Password(error.to_string()))?;
+            let elapsed = start.elapsed();
+            selected = Some(params);
+            if elapsed >= settings.target {
+                break;
+            }
+        }
+        let params = selected.ok_or_else(|| {
+            AuthError::Config("Argon2 calibration produced no parameters".to_owned())
+        })?;
+        Self::new(params)
+    }
 }
 
 #[cfg(test)]
@@ -240,6 +356,70 @@ mod tests {
             PasswordHasher::new(short_output),
             Err(AuthError::Config(_))
         ));
+    }
+
+    #[test]
+    fn calibration_validates_settings_and_returns_bounded_hasher() {
+        let defaults = Argon2Calibration::default();
+        assert_eq!(defaults.target, Duration::from_millis(250));
+        assert_eq!(defaults.memory_kib, 64 * 1024);
+        assert_eq!(defaults.max_iterations, 10);
+        assert_eq!(defaults.parallelism, 1);
+
+        for invalid in [
+            Argon2Calibration {
+                target: Duration::ZERO,
+                ..defaults
+            },
+            Argon2Calibration {
+                memory_kib: MIN_MEMORY_KIB - 1,
+                ..defaults
+            },
+            Argon2Calibration {
+                max_iterations: 1,
+                ..defaults
+            },
+            Argon2Calibration {
+                max_iterations: 101,
+                ..defaults
+            },
+            Argon2Calibration {
+                parallelism: 0,
+                ..defaults
+            },
+        ] {
+            assert!(matches!(
+                PasswordHasher::calibrated(invalid),
+                Err(AuthError::Config(_))
+            ));
+        }
+
+        // A tiny target cannot go below the minimum parameters.
+        let minimum = PasswordHasher::calibrated(Argon2Calibration {
+            target: Duration::from_millis(1),
+            memory_kib: MIN_MEMORY_KIB,
+            max_iterations: 4,
+            parallelism: 1,
+        })
+        .expect("calibration succeeds");
+        let params = minimum.params();
+        assert_eq!(params.m_cost(), MIN_MEMORY_KIB);
+        assert_eq!(params.t_cost(), MIN_ITERATIONS);
+        assert_eq!(params.p_cost(), 1);
+        let hash = minimum.hash_password("secret").expect("hash");
+        assert!(minimum.verify_password("secret", &hash).expect("verify"));
+
+        // An unreachable target stops at max_iterations instead of looping or
+        // failing.
+        let bounded = PasswordHasher::calibrated(Argon2Calibration {
+            target: Duration::from_secs(3600),
+            memory_kib: MIN_MEMORY_KIB,
+            max_iterations: 2,
+            parallelism: 1,
+        })
+        .expect("calibration succeeds");
+        assert_eq!(bounded.params().t_cost(), 2);
+        assert_eq!(bounded.params().m_cost(), MIN_MEMORY_KIB);
     }
 
     #[test]

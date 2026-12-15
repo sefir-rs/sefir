@@ -61,8 +61,12 @@ a phase ends when its gate is met, not when a calendar says so.
       errors. Covered by local-server integration tests.
 - [x] `Secret<T>`: redacted `Debug`/`Display`/`Serialize`, explicit
       `expose_secret()`, zeroize-on-drop via `zeroize`.
-- [x] Initial production preflight: `App::validate_production()` refuses an
-      empty host allowlist, disabled request timeout, or enabled docs.
+- [x] Production preflight: `App::validate_production()` refuses an empty host
+      allowlist, disabled request timeout, missing global rate limit, disabled
+      CSP/nosniff/HSTS (or zero max-age), missing HTTPS detection
+      (`assume_https` or `trusted_proxies`), or enabled docs.
+- [ ] Extend the production preflight to auth/config secrets and debug-settings
+      checks once those configuration layers exist.
 - [ ] CSRF protection for cookie-authenticated unsafe methods (pairs with the
       auth/session work in v0.3).
 - [ ] RFC 7239 `Forwarded` parser and a first-class client-IP extension for
@@ -101,8 +105,11 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       `Rbac`, `require_role`/`require_any_role`/`require_scope`/
       `require_permission`/`require_subject`; bearer tokens authoritative over
       cookies; end-to-end session/CSRF/JWT/API-key/RBAC/ownership tests.
-- [ ] Automatic Argon2 parameter calibration at startup (currently defaults
-      meet OWASP minimums and must be tuned manually).
+- [x] Argon2id parameter calibration at startup: `Argon2Calibration`,
+      `PasswordHasher::calibrated`, and `calibrated_default` measure real
+      hashes for iterations 2..=`max_iterations` at fixed memory until the
+      target duration is reached, never going below OWASP minimums; settings
+      are validated and an unreachable target stops at the configured bound.
 - [x] Rotating refresh tokens: hashed opaque tokens in families, atomic
       consume on rotation, reuse detection revoking the whole family,
       fail-closed concurrent-rotation handling, expiry and family revocation.

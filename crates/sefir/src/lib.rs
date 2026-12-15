@@ -54,8 +54,8 @@ mod test_client;
 pub use app::{App, ProductionConfigError};
 #[cfg(feature = "auth")]
 pub use sefir_auth::{
-    API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, AuditAction, AuditEvent,
-    AuditOutcome, AuditSink, AuthContext, AuthError, AuthMethod, AuthService, AuthUser,
+    API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, Argon2Calibration, AuditAction,
+    AuditEvent, AuditOutcome, AuditSink, AuthContext, AuthError, AuthMethod, AuthService, AuthUser,
     CSRF_HEADER, DecodingKey, EncodingKey, IssuedApiKey, IssuedMfaChallenge, IssuedRefreshToken,
     IssuedSession, IssuedSessionTokens, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig,
     JwtVerifier, LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig,
@@ -86,14 +86,15 @@ pub mod prelude {
     pub use crate::{App, routes};
     #[cfg(feature = "auth")]
     pub use sefir_auth::{
-        ApiKeyManager, AuditAction, AuditEvent, AuditOutcome, AuditSink, AuthMethod, AuthService,
-        AuthUser, CSRF_HEADER, EncodingKey, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig,
-        JwtVerifier, LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig,
-        MemoryApiKeyStore, MemoryAuditSink, MemoryRefreshTokenStore, MemorySessionStore,
-        MfaChallengeConfig, MfaChallengeManager, OptionalAuthUser, PasswordHasher, Rbac,
-        RecoveryCodes, RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenStore,
-        SessionConfig, SessionManager, SessionStore, TotpAlgorithm, TotpConfig, TotpEnrollment,
-        enroll_totp, find_recovery_code, generate_totp, verify_totp,
+        ApiKeyManager, Argon2Calibration, AuditAction, AuditEvent, AuditOutcome, AuditSink,
+        AuthMethod, AuthService, AuthUser, CSRF_HEADER, EncodingKey, JwtAlgorithm, JwtConfig,
+        JwtIssuer, JwtIssuerConfig, JwtVerifier, LinkedRefreshRotation, LoginDecision,
+        LoginLimiter, LoginLimiterConfig, MemoryApiKeyStore, MemoryAuditSink,
+        MemoryRefreshTokenStore, MemorySessionStore, MfaChallengeConfig, MfaChallengeManager,
+        OptionalAuthUser, PasswordHasher, Rbac, RecoveryCodes, RefreshConfig, RefreshRotation,
+        RefreshTokenManager, RefreshTokenStore, SessionConfig, SessionManager, SessionStore,
+        TotpAlgorithm, TotpConfig, TotpEnrollment, enroll_totp, find_recovery_code, generate_totp,
+        verify_totp,
     };
     #[cfg(feature = "oidc")]
     pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};
