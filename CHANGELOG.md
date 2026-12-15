@@ -51,6 +51,9 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   `App::validate_production`, and `ProductionConfigError`: initial fail-closed
   preflight for empty host allowlists, disabled timeouts, and enabled interactive
   docs.
+- Per-route request body limits: `#[post("/upload", body_limit = 65536)]`
+  overrides the global `Security::max_body_bytes` limit for that route (higher
+  or lower), enforced by an Axum body-limit layer on the method router.
 - ADR-0005 (trusted proxy model) and ADR-0006 (SSRF-safe HTTP client).
 
 ### Changed

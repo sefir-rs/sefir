@@ -14,7 +14,9 @@ mod validate;
 /// Registers an async function as a `GET` route.
 ///
 /// The first argument is the route path. Optional named arguments are
-/// `status = 200`, `tag = "name"`, `summary = "..."`, `description = "..."`,
+/// `status = 200`, `body_limit = 65536` (per-route request body limit in
+/// bytes, overriding the global security limit for this route),
+/// `tag = "name"`, `summary = "..."`, `description = "..."`,
 /// `operation_id = "..."`, `security = "scheme"`, `response = Type`,
 /// `body = Type`, and the flag `hidden`.
 ///

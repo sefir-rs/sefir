@@ -121,7 +121,7 @@ cargo run -p sefir-example-todo
 
 | Area | Included |
 |---|---|
-| Routing | `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`, `#[head]`, `#[options]`; explicit `routes![...]`; `status`, `tag`, `summary`, `description`, `operation_id`, `security`, `hidden`, `body`, and `response` options |
+| Routing | `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`, `#[head]`, `#[options]`; explicit `routes![...]`; `status`, `body_limit`, `tag`, `summary`, `description`, `operation_id`, `security`, `hidden`, `body`, and `response` options |
 | Extraction | Problem-Details-returning `Json<T>`, `Validated<Json<T>>`, `Validated<Query<T>>`, `Query<T>`, `Path<T>`, and type-indexed `State<T>` |
 | Validation | `#[derive(Validate)]` with `length(min, max)`, `range(min, max)`, `email`, and `skip`; nested structs, `Option<T>`, and `Vec<T>` validation; paths follow serialized field names |
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
@@ -163,12 +163,12 @@ return another status (such as `204 No Content`) keep their own status.
 
 These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 
-- Remaining v0.2 work: CSRF protection, per-route body limits, Redis/shared
-  rate-limit storage, RFC 7239 `Forwarded` parsing, a client-IP extension for
-  handlers, ZAP/fuzz automation, and a more complete fail-closed production
-  profile (it currently checks only host allowlist, timeout, and docs; auth
-  secrets do not exist yet). Request decompression is not implemented, so
-  there is no compressed-body path yet.
+- Remaining v0.2 work: CSRF protection, Redis/shared rate-limit storage,
+  multipart/streaming upload limits, RFC 7239 `Forwarded` parsing, a client-IP
+  extension for handlers, ZAP/fuzz automation, and a more complete fail-closed
+  production profile (it currently checks only host allowlist, timeout, and
+  docs; auth secrets do not exist yet). Request decompression is not
+  implemented, so there is no compressed-body path yet.
 - `sefir-auth`: Argon2id passwords, JWT/JWKS, sessions, API keys, OAuth2/OIDC,
   RBAC/ABAC, and audit events. `security = "bearer"` currently only documents
   the requirement in OpenAPI; it does **not** enforce authentication.
@@ -240,6 +240,10 @@ Important properties of this first security slice:
   any non-public answer, pins the verified address for the connection, and
   repeats every check for each redirect hop. `allow_private_networks(true)` and
   `allow_http(true)` are explicit, security-sensitive opt-outs.
+- Individual routes can tighten or raise the body limit with
+  `#[post("/imports", body_limit = 65_536)]`; the value overrides
+  `Security::max_body_bytes` for that route only and applies to body-consuming
+  extractors such as `Json<T>`.
 
 ## Workspace layout
 

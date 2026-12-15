@@ -23,8 +23,18 @@ async fn panics() -> Json<&'static str> {
     panic!("super-secret panic payload postgres://admin:secret@db.internal/prod");
 }
 
+#[post("/small-limit", body_limit = 8)]
+async fn small_limit(Json(input): Json<Value>) -> Json<Value> {
+    Json(input)
+}
+
+#[post("/large-limit", body_limit = 64)]
+async fn large_limit(Json(input): Json<Value>) -> Json<Value> {
+    Json(input)
+}
+
 fn base_app() -> App {
-    App::new().routes(routes![ping, echo, panics])
+    App::new().routes(routes![ping, echo, panics, small_limit, large_limit])
 }
 
 fn peer(last: u8) -> SocketAddr {
@@ -150,6 +160,38 @@ async fn rate_limits_are_separate_for_different_peer_addresses() {
         .send()
         .await;
     assert_eq!(spoofed.status(), 429);
+}
+
+#[tokio::test]
+async fn route_body_limit_overrides_the_global_limit() {
+    let client = TestClient::new(base_app().security(Security::new().max_body_bytes(32)));
+    let medium = json!({ "data": "123456789012345678901234567890" });
+    let medium_len = serde_json::to_vec(&medium).expect("serializes").len();
+    assert!(medium_len > 32 && medium_len < 64);
+
+    // The default route uses the global 32-byte limit.
+    let default = client.post("/echo").json(&medium).send().await;
+    assert_eq!(default.status(), 413);
+    assert_eq!(default.json::<Value>()["code"], "payload_too_large");
+
+    // The route-level limit can be higher than the global limit.
+    let large = client.post("/large-limit").json(&medium).send().await;
+    assert_eq!(large.status(), 200);
+
+    // ...or stricter.
+    let tiny = client
+        .post("/small-limit")
+        .json(&json!({ "a": 1 }))
+        .send()
+        .await;
+    assert_eq!(tiny.status(), 200);
+    let strict = client
+        .post("/small-limit")
+        .json(&json!({ "data": 1 }))
+        .send()
+        .await;
+    assert_eq!(strict.status(), 413);
+    assert_eq!(strict.json::<Value>()["code"], "payload_too_large");
 }
 
 #[tokio::test]

@@ -128,6 +128,9 @@ pub struct RouteSpec {
     pub path: String,
     /// Success status code used in the OpenAPI response.
     pub status: u16,
+    /// Optional per-route request body limit in bytes, overriding the global
+    /// security body limit for this route.
+    pub body_limit: Option<usize>,
     /// OpenAPI tags.
     pub tags: Vec<String>,
     /// Short operation summary.
@@ -160,6 +163,7 @@ impl RouteSpec {
             method,
             path,
             status,
+            body_limit: None,
             tags: Vec::new(),
             summary: None,
             description: None,
@@ -170,6 +174,22 @@ impl RouteSpec {
             request_body: None,
             response: None,
         }
+    }
+
+    /// Overrides the global request body limit for this route.
+    ///
+    /// The route macro exposes this as `body_limit = <bytes>`. The limit is
+    /// enforced by Axum's body-limit layer on this route only and applies to
+    /// body-consuming extractors such as `Json<T>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `bytes` is zero.
+    #[must_use]
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        assert!(bytes > 0, "route body_limit must be positive");
+        self.body_limit = Some(bytes);
+        self
     }
 
     /// Adds an OpenAPI tag.
@@ -378,9 +398,10 @@ impl RouteEntry {
         let method = spec.method;
         let path = spec.path.clone();
         let success_status = spec.status;
+        let body_limit = spec.body_limit;
         let register: Box<dyn FnOnce(Router<SefirState>) -> Router<SefirState> + Send> =
             Box::new(move |router: Router<SefirState>| {
-                let method_router: MethodRouter<SefirState> = match method {
+                let mut method_router: MethodRouter<SefirState> = match method {
                     Method::Get => routing::get(handler),
                     Method::Post => routing::post(handler),
                     Method::Put => routing::put(handler),
@@ -389,6 +410,10 @@ impl RouteEntry {
                     Method::Head => routing::head(handler),
                     Method::Options => routing::options(handler),
                 };
+                if let Some(limit) = body_limit {
+                    method_router =
+                        method_router.layer(axum::extract::DefaultBodyLimit::max(limit));
+                }
                 // The `status = ...` route option is the default success status.
                 // Handlers that return `200 OK` (the common `Json<T>` case) are
                 // promoted to it; handlers that choose another status (including

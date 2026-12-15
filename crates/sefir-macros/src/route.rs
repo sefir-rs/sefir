@@ -54,6 +54,7 @@ impl Parse for RouteArgs {
 #[derive(Default)]
 struct Options {
     status: Option<u16>,
+    body_limit: Option<usize>,
     tags: Vec<String>,
     summary: Option<String>,
     description: Option<String>,
@@ -111,6 +112,26 @@ fn parse_options(metas: Vec<Meta>) -> syn::Result<Options> {
                         }
                         options.status = Some(status);
                     }
+                    "body_limit" => {
+                        let Expr::Lit(ExprLit {
+                            lit: Lit::Int(value),
+                            ..
+                        }) = &name_value.value
+                        else {
+                            return Err(syn::Error::new_spanned(
+                                &name_value.value,
+                                "`body_limit` expects a positive integer literal of bytes, such as 65536",
+                            ));
+                        };
+                        let limit: usize = value.base10_parse()?;
+                        if limit == 0 {
+                            return Err(syn::Error::new_spanned(
+                                value,
+                                "`body_limit` must be at least 1 byte",
+                            ));
+                        }
+                        options.body_limit = Some(limit);
+                    }
                     "tag" => options.tags.push(parse_string(&name_value.value, "tag")?),
                     "summary" => {
                         options.summary = Some(parse_string(&name_value.value, "summary")?);
@@ -139,7 +160,7 @@ fn parse_options(metas: Vec<Meta>) -> syn::Result<Options> {
                         return Err(syn::Error::new_spanned(
                             &name_value.path,
                             format!(
-                                "unsupported route option `{other}`; expected status, tag, summary, description, operation_id, security, response, body, or hidden"
+                                "unsupported route option `{other}`; expected status, body_limit, tag, summary, description, operation_id, security, response, body, or hidden"
                             ),
                         ));
                     }
@@ -321,6 +342,12 @@ fn expand(method: RouteMethod, attr: TokenStream, item: TokenStream) -> syn::Res
     steps.push(quote! {
         __sefir_spec = __sefir_spec.operation_id(#operation_id);
     });
+    if let Some(limit) = options.body_limit {
+        let limit_literal = Literal::usize_unsuffixed(limit);
+        steps.push(quote! {
+            __sefir_spec = __sefir_spec.body_limit(#limit_literal);
+        });
+    }
     for tag in &options.tags {
         steps.push(quote! { __sefir_spec = __sefir_spec.tag(#tag); });
     }

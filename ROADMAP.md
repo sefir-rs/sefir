@@ -67,7 +67,9 @@ a phase ends when its gate is met, not when a calendar says so.
       auth/session work in v0.3).
 - [ ] RFC 7239 `Forwarded` parser and a first-class client-IP extension for
       handlers (security middleware already uses the derived address).
-- [ ] Per-route body limits, Redis/shared rate-limit storage, and
+- [x] Per-route JSON body limits: `body_limit = <bytes>` route option
+      overrides the global limit higher or lower (tested both directions).
+- [ ] Redis/shared rate-limit storage, multipart/streaming upload limits, and
       decompression-bomb protection if/when request decompression is added.
 - [ ] Complete fail-closed production profile once auth/config secrets exist
       (JWT/session keys, HSTS policy, banned debug settings, secret redaction
