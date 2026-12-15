@@ -1,0 +1,255 @@
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::routing::get;
+use sefir_core::{ApiError, RouteEntry, RouteSpec, SefirState};
+use sefir_openapi::{OpenApiConfig, build_document, docs_html};
+use tokio::net::TcpListener;
+use tower::ServiceBuilder;
+use tower_http::ServiceBuilderExt;
+use tower_http::request_id::MakeRequestUuid;
+use tower_http::trace::TraceLayer;
+
+/// The Sefir application builder.
+///
+/// `App` collects typed state, explicitly registered routes, and optional
+/// OpenAPI/documentation configuration. Builder methods can be called in any
+/// order; routes are finalized by [`App::into_router`] or [`App::serve`].
+///
+/// ```no_run
+/// use sefir::prelude::*;
+/// use serde::Deserialize;
+///
+/// #[derive(Deserialize, Schema, Validate)]
+/// struct Greeting {
+///     #[validate(length(min = 1, max = 50))]
+///     name: String,
+/// }
+///
+/// #[post("/greet", status = 201, tag = "greetings")]
+/// async fn greet(
+///     Validated(Json(input)): Validated<Json<Greeting>>,
+/// ) -> ApiResult<Json<String>> {
+///     Ok(Json(format!("Hello, {}!", input.name)))
+/// }
+///
+/// #[tokio::main]
+/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     let app = App::new()
+///         .routes(routes![greet])
+///         .openapi("Greeting API", "1.0.0")
+///         .docs("/docs");
+///     app.serve("127.0.0.1:3000".parse()?).await?;
+///     Ok(())
+/// }
+/// ```
+pub struct App {
+    router: Router<SefirState>,
+    state: SefirState,
+    specs: Vec<RouteSpec>,
+    openapi: Option<(String, String)>,
+    openapi_description: Option<String>,
+    docs_path: Option<String>,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl App {
+    /// Creates an empty application with no routes or state.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            router: Router::<SefirState>::new(),
+            state: SefirState::new(),
+            specs: Vec::new(),
+            openapi: None,
+            openapi_description: None,
+            docs_path: None,
+        }
+    }
+
+    /// Registers a cloneable value in application state.
+    ///
+    /// Handlers read it with `State<T>`. Registering the same type twice
+    /// replaces the previous value; use newtype wrappers for multiple values of
+    /// one type. Values are keyed by type, so this is not a service locator for
+    /// request data; request-scoped values belong in extractors.
+    pub fn state<T>(mut self, value: T) -> Self
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        self.state.insert(value);
+        self
+    }
+
+    /// Registers one route returned by a route macro's hidden module.
+    #[must_use]
+    pub fn route(mut self, entry: RouteEntry) -> Self {
+        let router = std::mem::take(&mut self.router);
+        let (router, spec) = entry.register(router);
+        self.router = router;
+        self.specs.push(spec);
+        self
+    }
+
+    /// Registers routes, usually with `routes![handler_a, handler_b]`.
+    #[must_use]
+    pub fn routes<I>(mut self, routes: I) -> Self
+    where
+        I: IntoIterator<Item = RouteEntry>,
+    {
+        for entry in routes {
+            let router = std::mem::take(&mut self.router);
+            let (router, spec) = entry.register(router);
+            self.router = router;
+            self.specs.push(spec);
+        }
+        self
+    }
+
+    /// Enables OpenAPI 3.1 generation with the given title and version.
+    ///
+    /// The JSON document is served at `/openapi.json`; the interactive docs
+    /// page is opt-in through [`App::docs`].
+    #[must_use]
+    pub fn openapi(mut self, title: impl Into<String>, version: impl Into<String>) -> Self {
+        self.openapi = Some((title.into(), version.into()));
+        self
+    }
+
+    /// Sets the description used in the OpenAPI `info` object.
+    #[must_use]
+    pub fn openapi_description(mut self, description: impl Into<String>) -> Self {
+        self.openapi_description = Some(description.into());
+        self
+    }
+
+    /// Serves the interactive API reference at `path`.
+    ///
+    /// This method does not panic when called without [`App::openapi`]; in that
+    /// case no docs routes are added. Enable docs only where exposing your API
+    /// surface is intended, and prefer disabling them in production.
+    #[must_use]
+    pub fn docs(mut self, path: impl Into<String>) -> Self {
+        self.docs_path = Some(path.into());
+        self
+    }
+
+    /// Finalizes the application into a stateless HTTP router.
+    ///
+    /// This is an escape hatch for embedding Sefir in an existing Axum/Tower
+    /// stack. It applies request ID generation and propagation, tracing, and
+    /// Problem Details fallbacks for unknown routes and methods.
+    pub fn into_router(mut self) -> Router {
+        let mut router = self.router;
+
+        if let Some((title, version)) = self.openapi.take() {
+            let mut config = OpenApiConfig::new(title, version);
+            config.description = self.openapi_description.take();
+            let document = build_document(&config, &self.specs);
+            let spec_path = config.spec_path.clone();
+            let spec_handler = {
+                let document = document.clone();
+                move || {
+                    let document = document.clone();
+                    async move { axum::Json(document) }
+                }
+            };
+            router = router.route(&spec_path, get(spec_handler));
+
+            if let Some(docs_path) = self.docs_path.take() {
+                let html = docs_html(&config);
+                let docs_handler = move || {
+                    let html = html.clone();
+                    async move { axum::response::Html(html) }
+                };
+                router = router.route(&docs_path, get(docs_handler));
+            }
+        }
+
+        let router = router
+            .fallback(not_found_fallback)
+            .method_not_allowed_fallback(method_not_allowed_fallback);
+
+        let layers = ServiceBuilder::new()
+            .layer(axum::middleware::from_fn(strip_untrusted_request_id))
+            .set_x_request_id(MakeRequestUuid)
+            .layer(TraceLayer::new_for_http())
+            .propagate_x_request_id();
+
+        router.layer(layers).with_state(self.state)
+    }
+
+    /// Binds `addr` and serves the application until a shutdown signal arrives.
+    ///
+    /// `Ctrl+C` and, on Unix, `SIGTERM` trigger graceful shutdown. The returned
+    /// error is an I/O error from binding or serving.
+    pub async fn serve(self, addr: SocketAddr) -> std::io::Result<()> {
+        let listener = TcpListener::bind(addr).await?;
+        self.serve_listener(listener).await
+    }
+
+    /// Serves the application on an already-bound listener.
+    ///
+    /// Useful for tests and for binding to an ephemeral port (`127.0.0.1:0`).
+    pub async fn serve_listener(self, listener: TcpListener) -> std::io::Result<()> {
+        let address = listener.local_addr().ok();
+        tracing::info!(?address, "Sefir server listening");
+        axum::serve(listener, self.into_router())
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+    }
+}
+
+/// Removes client-supplied request IDs so they cannot spoof correlation IDs or
+/// inject content into logs. A fresh ID is generated by the next layer.
+async fn strip_untrusted_request_id(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    request.headers_mut().remove("x-request-id");
+    next.run(request).await
+}
+
+async fn not_found_fallback() -> ApiError {
+    ApiError::not_found("The requested endpoint does not exist.")
+}
+
+async fn method_not_allowed_fallback() -> ApiError {
+    ApiError::method_not_allowed("The requested method is not allowed for this endpoint.")
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "failed to install Ctrl+C handler");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+
+    tracing::info!("shutdown signal received; draining connections");
+}

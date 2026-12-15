@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+.env
+.env.*
+!.env.example
+.DS_Store
+*.pem
+*.key
+/coverage
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts

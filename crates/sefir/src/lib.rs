@@ -1,0 +1,92 @@
+//! # Sefir
+//!
+//! Sefir is a secure-by-default, FastAPI-style web API framework for Rust. It
+//! combines attribute-based route definitions, typed extractors, derive-based
+//! validation, automatic OpenAPI 3.1 documentation, and RFC 9457 Problem
+//! Details errors on top of Tokio, Hyper, Tower, and Axum.
+//!
+//! > **Status:** v0.1 is an experimental core. Authentication, CSRF/CORS and
+//! > production hardening modules are scheduled for later releases; do not
+//! > expose a Sefir app directly to the public internet yet.
+//!
+//! ## Quick start
+//!
+//! ```no_run
+//! use sefir::prelude::*;
+//! use serde::Deserialize;
+//!
+//! #[derive(Deserialize, Schema, Validate)]
+//! struct CreateGreeting {
+//!     /// Who the greeting is for.
+//!     #[validate(length(min = 1, max = 50))]
+//!     name: String,
+//! }
+//!
+//! #[post("/greetings", status = 201, tag = "greetings", summary = "Create a greeting")]
+//! async fn create_greeting(
+//!     Validated(Json(input)): Validated<Json<CreateGreeting>>,
+//! ) -> ApiResult<Json<String>> {
+//!     Ok(Json(format!("Hello, {}!", input.name)))
+//! }
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     sefir::init_tracing();
+//!     App::new()
+//!         .routes(routes![create_greeting])
+//!         .openapi("Greetings API", "1.0.0")
+//!         .docs("/docs")
+//!         .serve("127.0.0.1:3000".parse()?)
+//!         .await?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Run the server, open `http://127.0.0.1:3000/docs`, and try the endpoint.
+//! Validation failures return `422` with `application/problem+json` and a
+//! field-level error list.
+
+#![doc(html_root_url = "https://docs.rs/sefir/0.1.0")]
+
+mod app;
+mod test_client;
+
+pub use app::App;
+pub use sefir_core::{
+    ApiError, ApiResult, FieldError, Json, Method, NoContent, PROBLEM_TYPE_BASE, Path,
+    ProblemDetails, Query, Schema, SefirState, State, Validate, Validated, ValidationErrors,
+    is_valid_email, problem_type_uri, routes,
+};
+pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
+
+/// The items most applications import with `use sefir::prelude::*;`.
+pub mod prelude {
+    pub use crate::{App, routes};
+    pub use sefir_core::{
+        ApiError, ApiResult, Json, NoContent, Path, Query, Schema, State, Validate, Validated,
+    };
+    pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
+}
+
+/// In-memory test utilities.
+pub mod test {
+    pub use crate::test_client::{TestClient, TestRequest, TestResponse};
+}
+
+#[doc(hidden)]
+pub mod __private {
+    pub use sefir_core as core;
+    pub use sefir_openapi as openapi;
+}
+
+/// Installs a tracing subscriber if none is set yet.
+///
+/// The filter comes from `RUST_LOG` when present, otherwise it defaults to
+/// `info,sefir=debug`. Calling this more than once is harmless.
+pub fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sefir=debug"));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+}

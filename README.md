@@ -1,0 +1,191 @@
+# Sefir
+
+**Secure-by-default, FastAPI-style APIs in Rust.**
+
+Sefir (Turkish for *envoy* or *messenger*) is an open-source web API framework
+that pairs attribute-based route definitions and automatic OpenAPI 3.1 docs
+with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
+
+> **Project status: v0.1.0, experimental core.** The API is unstable and the
+> project has **not** been independently audited. Authentication, CORS/CSRF,
+> rate limiting, and production hardening modules are scheduled for v0.2 and
+> v0.3. Do not expose a Sefir app directly to the public internet yet. See
+> [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
+
+## Why Sefir?
+
+- **Route macros with explicit registration.** Handlers look familiar:
+  `#[get("/todos/{id}")]`, `#[post("/todos", status = 201)]`. Register them with
+  `routes![...]`; there is no hidden global route registry.
+- **One source of truth.** `#[derive(Validate, Schema)]` reads the same
+  `#[validate(...)]` rules for runtime validation and OpenAPI schemas, so the
+  documentation cannot silently drift from behavior.
+- **Typed extraction everywhere.** `Json<T>`, `Validated<Json<T>>`, `Query<T>`,
+  `Path<T>`, and `State<T>` reject bad input with consistent Problem Details.
+- **Safe error boundary.** Errors use `application/problem+json`; unexpected
+  errors are logged server-side and return a generic message to clients.
+- **Secure defaults from day one.** Fresh request IDs replace client-supplied
+  ones, docs are opt-in, unexpected input fields are easy to reject, and the
+  core crates forbid `unsafe` code.
+- **Modular by design.** The core stays small; official security, auth, data,
+  observability, and CLI crates arrive as separately versioned pieces.
+
+## Quick start
+
+```toml
+# Cargo.toml
+[package]
+name = "greetings"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sefir = "0.1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust
+use sefir::prelude::*;
+use serde::Deserialize;
+
+/// Request body for creating a greeting.
+#[derive(Deserialize, Schema, Validate)]
+#[serde(deny_unknown_fields)]
+struct CreateGreeting {
+    /// Who the greeting is for.
+    #[validate(length(min = 1, max = 50))]
+    name: String,
+}
+
+#[post("/greetings", status = 201, tag = "greetings", summary = "Create a greeting")]
+async fn create_greeting(
+    Validated(Json(input)): Validated<Json<CreateGreeting>>,
+) -> ApiResult<Json<String>> {
+    Ok(Json(format!("Hello, {}!", input.name)))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    sefir::init_tracing();
+    App::new()
+        .routes(routes![create_greeting])
+        .openapi("Greetings API", "1.0.0")
+        .docs("/docs") // opt-in; omit in production or protect it
+        .serve("127.0.0.1:3000".parse()?)
+        .await?;
+    Ok(())
+}
+```
+
+```bash
+curl -i -X POST http://127.0.0.1:3000/greetings \
+  -H 'content-type: application/json' \
+  -d '{"name":"Ada"}'
+
+# HTTP/1.1 201 Created
+# content-type: application/json
+# x-request-id: ...
+# "Hello, Ada!"
+
+curl -i -X POST http://127.0.0.1:3000/greetings \
+  -H 'content-type: application/json' \
+  -d '{"name":""}'
+
+# HTTP/1.1 422 Unprocessable Entity
+# content-type: application/problem+json
+# {"type":"https://sefir.rs/problems/validation_error","title":"Validation failed",
+#  "status":422,"detail":"One or more fields failed validation.",
+#  "code":"validation_error","errors":[{"field":"name","code":"length",
+#  "message":"length must be at least 1"}]}
+```
+
+In this repository, run the complete in-memory CRUD example and open
+<http://127.0.0.1:3000/docs>:
+
+```bash
+cargo run -p sefir-example-todo
+```
+
+## What works in v0.1
+
+| Area | Included |
+|---|---|
+| Routing | `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`, `#[head]`, `#[options]`; explicit `routes![...]`; `status`, `tag`, `summary`, `description`, `operation_id`, `security`, `hidden`, `body`, and `response` options |
+| Extraction | Problem-Details-returning `Json<T>`, `Validated<Json<T>>`, `Validated<Query<T>>`, `Query<T>`, `Path<T>`, and type-indexed `State<T>` |
+| Validation | `#[derive(Validate)]` with `length(min, max)`, `range(min, max)`, `email`, and `skip`; nested structs, `Option<T>`, and `Vec<T>` validation; paths follow serialized field names |
+| Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
+| Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
+| Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
+| Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket |
+| Examples | `examples/hello` and `examples/todo`, with end-to-end tests for CRUD, validation, error mapping, OpenAPI, and docs |
+
+Status codes from route attributes apply to handlers that return `200 OK`
+(the normal `Json<T>` case). Error responses and handlers that explicitly
+return another status (such as `204 No Content`) keep their own status.
+
+## Not yet implemented
+
+These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
+
+- Security middleware: security headers, CORS, CSRF, host allowlists, trusted
+  proxies, per-route body limits, timeouts, rate limiting, compression-bomb
+  protection, and panic catching.
+- `sefir-auth`: Argon2id passwords, JWT/JWKS, sessions, API keys, OAuth2/OIDC,
+  RBAC/ABAC, and audit events. `security = "bearer"` currently only documents
+  the requirement in OpenAPI; it does **not** enforce authentication.
+- `sefir-data`: SQLx pools, transactions, migrations, pagination, idempotency
+  and ETag helpers; Redis adapters.
+- `sefir-observe`: Prometheus/OpenTelemetry metrics and health endpoints.
+- CLI (`new`, `dev`, `routes`, `openapi`, `doctor`, `keygen`), templates,
+  fuzzing harnesses, benchmarks, and the mdBook guide.
+- Feature flags for optional modules and compile-fail (`trybuild`) suites.
+- Independent security review before 1.0.
+
+Known v0.1 limitations are listed in
+[docs/security/threat-model.md](docs/security/threat-model.md), including:
+derives do not support generic or recursive DTOs or `#[serde(flatten)]` yet;
+`range` compares through `f64` (avoid bounds near 2^53 for 64-bit integers);
+optional fields are documented with `anyOf` and `null`; the docs page loads
+Scalar from a CDN; and docs routes have no access control of their own, so
+exposing them is an explicit developer choice.
+
+## Workspace layout
+
+```text
+crates/
+  sefir/          facade: App, TestClient, prelude, re-exports
+  sefir-core/     extractors, errors, validation, schemas, route metadata
+  sefir-macros/   route attributes and Validate/Schema derives
+  sefir-openapi/  OpenAPI 3.1 document builder and docs HTML
+examples/
+  hello/          minimal validated endpoint
+  todo/           in-memory CRUD with end-to-end tests
+docs/
+  adr/            architecture and policy decisions
+  security/       threat model and security notes
+```
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) first. Security issues must be
+reported privately as described in [SECURITY.md](SECURITY.md), never in a
+public issue.
+
+Quick local checks:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo audit
+```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in Sefir
+shall be dual licensed as above, without any additional terms or conditions.
