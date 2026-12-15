@@ -1,7 +1,7 @@
 # Sefir Threat Model (v0.2 development)
 
-- **Version:** 1.1 (v0.1 core + first v0.2 security slice)
-- **Last updated:** 2026-12-15
+- **Version:** 1.2 (v0.1 core + v0.2 security slices 1–2)
+- **Last updated:** 2026-12-16
 - **Owner:** Sefir maintainers
 - **Review trigger:** every release, and any change to extractors, validation,
   middleware, authentication, documentation routes, or dependencies.
@@ -17,10 +17,11 @@ crates, the generated handler and derive code, and the example applications as
 demonstrations.
 
 Assumed deployment: an application built with Sefir runs behind a TLS-
-terminating reverse proxy or load balancer. Sefir has no TLS listener and no
-trusted-proxy configuration yet; `assume_https(true)` only tells the security
-middleware that a trusted proxy terminates TLS. TLS and hop-by-hop hardening
-remain the operator's responsibility.
+terminating reverse proxy or load balancer listed in
+`Security::trusted_proxies`. Sefir has no TLS listener of its own; the trusted
+proxy sets a single `X-Forwarded-Proto: https` (or the app sets
+`assume_https(true)` when every path is TLS-terminated). TLS and hop-by-hop
+hardening on the proxy remain the operator's responsibility.
 
 The framework cannot enforce application authorization or business rules.
 Object ownership checks, tenant isolation, and workflow-specific abuse limits
@@ -52,8 +53,8 @@ hard to forget once the auth module lands.
  ┌──────────────────────────── Sefir process ────────────────────────────┐
  │ 1. request-ID layer: strips client x-request-id, sets fresh UUID      │
  │ 2. tracing layer + response request-ID propagation                    │
- │ 3. security middleware: URI/header limits, host allowlist, per-peer   │
- │    rate limit, CORS preflight/headers, concurrency cap, timeout       │
+ │ 3. security middleware: URI/header limits, host allowlist, CORS,      │
+ │    trusted-proxy resolution, rate limit, concurrency cap, timeout     │
  │ 4. panic-catching layer → sanitized 500 Problem Details                │
  │ 5. body-limit layer + router: method/path match, 404/405 fallbacks    │
  │ 6. extractors: Json / Validated / Query / Path / State                │
@@ -70,7 +71,10 @@ hard to forget once the auth module lands.
 The main boundary is between untrusted request data and typed handler inputs.
 A second boundary is between internal error detail (logs) and client-visible
 Problem Details. A third, currently unimplemented, boundary is between an
-authenticated principal and the resources a handler acts on.
+authenticated principal and the resources a handler acts on. A fourth boundary
+is outbound: when an application makes an HTTP call to a URL influenced by a
+request, `SafeHttpClient` validates scheme, host, port, resolved addresses,
+pins the verified address, and re-validates each redirect before egress.
 
 ## 4. Threat analysis and control status
 
@@ -85,7 +89,8 @@ exists but gaps remain), **Planned** (not present; scheduled).
 | 4 | **Unrestricted resource consumption** — huge JSON, slow bodies, many concurrent requests, expensive validation | Security middleware enforces a configurable 2 MiB body limit via Axum's body-limit layer, an 8 KiB URI limit, 100 headers / 8 KiB per value, a 30 s request timeout, an optional concurrency cap (excess returns `503 overloaded`), and an optional bounded in-memory per-peer rate limit (`429 rate_limited`, `Retry-After`). Derived `length`/`range` rules bound accepted values. No per-route limits or shared/Redis limiter yet; request decompression is not implemented, so compressed bodies are not a reachable path. | Partial | Per-route body/multipart limits, Redis/shared limiter, decompression-bomb ratio limits if decompression is added, JSON depth limits, pagination caps |
 | 5 | **Broken function-level authorization** — calling admin endpoints directly | No authorization layer yet; routes exist wherever mounted. | Planned (v0.3) | Explicit `Can(...)`/policy extractors, role/permission matrix tests, default-deny route groups, OpenAPI security requirements aligned with enforcement |
 | 6 | **Unrestricted sensitive business flows** — repeated coupon use, credential stuffing, spam | Typed input validation; no business-flow controls in the framework. | Planned (v0.3+) | Idempotency keys (v0.4), strict per-route rate limits, one-time tokens, anti-automation hooks, example flow limits |
-| 7 | **Server-side request forgery (SSRF)** — server fetches attacker-chosen URL | No outbound HTTP helper exists in v0.1. | Planned (v0.2) | `SafeHttpClient`: http/https only, resolve and reject loopback/private/link-local/metadata ranges (including IPv4-mapped IPv6), pin resolved IP to prevent DNS rebinding, re-validate redirects, response size/time limits, webhook signature helper |
+| 7 | **Server-side request forgery (SSRF)** — server fetches attacker-chosen URL | Optional `SafeHttpClient` (feature `client`): HTTPS-only default, host/port allowlists, userinfo rejected, every DNS answer must be public (IPv4/IPv6 special-use, loopback, private, CGNAT, link-local/metadata, documentation, NAT64, 6to4, Teredo, ORCHID blocked; IPv4-mapped IPv6 canonicalized), verified address pinned with `.resolve`, proxy env settings disabled, redirects followed manually with full re-validation on every hop, redirect/size/time limits. Collected by local-server tests. Applications must still use it for any request-influenced URL; direct `reqwest` use is outside the framework's control. | Implemented (opt-in feature) | Webhook signature/replay helpers, custom headers with cross-origin stripping rules, connection pooling with a validated resolver, periodic review of special-use IP ranges |
+| 8 | **Security misconfiguration** — verbose errors, permissive CORS, missing headers, exposed docs, spoofed proxy headers | Problem Details for all framework errors; `internal_from` hides internal detail; `x-request-id` from clients is stripped; docs are opt-in; `.env` is not loaded automatically; no Server version banner. `Security::default()` adds CSP `frame-ancestors 'none'`, nosniff, frame denial, referrer/permissions policies, COOP/CORP to every response, including errors. CORS is deny-by-default with explicit origin/method/header allowlists; wildcard origin + credentials and wildcard request headers panic at configuration time. Host allowlist is available. Forwarded headers are ignored unless the direct peer is a configured trusted proxy: `X-Forwarded-For` is walked right to left and single-value `X-Forwarded-Proto: https` enables HSTS; malformed chains fall back to the direct peer. `Secret<T>` redacts and zeroizes secrets. `App::validate_production()` refuses an empty host allowlist, disabled timeout, or enabled docs (initial preflight). No CSRF protection or complete production profile yet. | Partial | Complete production profile (auth/config secrets, HSTS policy, ban debug settings), CSRF defenses with sessions, RFC 7239 `Forwarded` parser, self-hosted docs/CSP recipe |
 | 8 | **Security misconfiguration** — verbose errors, permissive CORS, missing headers, exposed docs, spoofed proxy headers | Problem Details for all framework errors; `internal_from` hides internal detail; `x-request-id` from clients is stripped; docs are opt-in; `.env` is not loaded automatically; no Server version banner. `Security::default()` adds CSP `frame-ancestors 'none'`, nosniff, frame denial, referrer/permissions policies, COOP/CORP to every response, including errors. CORS is deny-by-default with explicit origin/method/header allowlists; wildcard origin + credentials and wildcard request headers panic at configuration time. Host allowlist is available (empty default only for development). HSTS requires explicit configuration and `assume_https(true)` behind a trusted TLS proxy. Forwarded headers are deliberately ignored. No fail-closed production profile or CSRF protection yet. | Partial | Production profile that refuses weak config (including empty host allowlist and docs enabled), CSRF defenses with sessions, trusted-proxy CIDR handling, self-hosted docs/CSP recipe |
 | 9 | **Improper inventory management** — undocumented or forgotten endpoints, stale versions | OpenAPI 3.1 is generated from registered routes, hidden routes can be excluded, docs can be disabled by not calling `.docs(...)`, test client can enumerate registered routes only through code. | Partial | CLI route listing, deprecation/sunset headers, spec-vs-router contract test, API versioning helpers |
 | 10 | **Unsafe consumption of external services** — trusting oversized or malicious upstream responses | No outbound client in v0.1. | Planned (v0.2+) | Bounded `SafeHttpClient`, schema-validated upstream DTOs, webhook HMAC/timestamp/replay window helpers |
@@ -116,24 +121,42 @@ exists but gaps remain), **Planned** (not present; scheduled).
 ## 6. Known gaps (explicit risk acceptance)
 
 - **Not internet-ready without an edge:** security headers, CORS, limits, rate
-  limiting, timeouts, and panic catching are in place, but there is no
-  authentication/authorization, CSRF protection, trusted-proxy handling, or
-  fail-closed production profile yet. Use only behind a hardened edge or in
-  local/development environments.
+  limiting, timeouts, panic catching, and trusted-proxy handling are in place,
+  but there is no authentication/authorization, CSRF protection, or complete
+  fail-closed production profile yet. The current `validate_production`
+  preflight only checks host allowlist, timeout, and docs. Use only behind a
+  hardened edge or in local/development environments.
 - **No authentication or authorization enforcement.** Adding `security =
   "bearer"` to a route documents intent but protects nothing.
 - **CORS is not access control.** It only tells browsers when cross-origin
   reads are allowed; non-browser clients ignore it, and server-side callers
   remain governed by authentication and authorization (still absent).
-- **Trusted proxy data is ignored.** `X-Forwarded-For`, `Forwarded`, and
-  `X-Forwarded-Proto` are never used for rate-limit identity or HTTPS
-  detection. Behind a proxy, rate limiting keys on the proxy address, and HSTS
-  requires `assume_https(true)` plus a proxy the client cannot bypass.
-- **Rate limiter scope:** fixed-window, in-memory, per direct peer IP, process
-  local. It does not coordinate across instances, is not per-route or
-  per-account, and only bounds memory at 100,000 tracked keys. The lock is
+- **Trusted proxy scope:** only `X-Forwarded-For` and single-value
+  `X-Forwarded-Proto` are parsed, and only from peers in
+  `Security::trusted_proxies`. RFC 7239 `Forwarded` and other
+  `X-Forwarded-*` headers are ignored. Multi-hop/repeated proto values disable
+  HSTS for that request. Handlers reading `ConnectInfo<SocketAddr>` still see
+  the proxy address; applications needing the derived client IP in business
+  logic do not have a first-class extractor yet. Misconfigured proxies that do
+  not append/sanitize forwarding headers can weaken the model; list only
+  controlled infrastructure.
+- **Rate limiter scope:** fixed-window, in-memory, keyed by the derived client
+  IP (or proxy IP when forwarding data is absent/malformed), process local. It
+  does not coordinate across instances, is not per-route or per-account, and
+  only bounds memory at 100,000 tracked keys. The lock is
   poisoned-recovering rather than fail-closed, so a panic while holding it
   logs and continues.
+- **SSRF client scope:** `SafeHttpClient` is opt-in (`client` feature), exposes
+  only `get` and `post_json`, sends no caller-supplied headers or credentials,
+  and builds a fresh client per hop (no connection pooling). It must actually
+  be used for request-influenced URLs; direct `reqwest` or other clients in
+  application code bypass these checks. `allow_private_networks(true)` and
+  `allow_http(true)` deliberately disable protections and must be reviewed.
+  The special-use IP list needs periodic maintenance.
+- **Secret scope:** `Secret<T>` redacts formatting/serialization and zeroizes on
+  drop, but equality is ordinary `PartialEq` (not constant-time), clones create
+  independent copies, and `expose_secret()` returns the plain value by design.
+  Use a constant-time comparison primitive for authentication secrets.
 - **Docs UI dependency:** the HTML page loads a script from jsDelivr. Operators
   who enable docs should add a tailored CSP (the default CSP only sets
   `frame-ancestors 'none'` and does not block scripts) or wait for self-hosted
@@ -162,7 +185,11 @@ exists but gaps remain), **Planned** (not present; scheduled).
 |---|---|---|
 | Error boundary | `crates/sefir/tests/framework.rs::internal_errors_do_not_leak_details_and_keep_their_status`; `examples/todo/tests/api.rs` Problem Details assertions | Fuzz inputs that trigger every rejection variant; snapshot error bodies |
 | Panic boundary | `crates/sefir/tests/security.rs::panics_return_sanitized_problem_details_with_security_headers` | Fuzz-driven panic hunt; review of remaining `unwrap`/`expect` calls |
-| Request ID trust | `crates/sefir/tests/framework.rs::client_supplied_request_ids_are_replaced`; `tests/security.rs::default_headers_request_ids_and_fallbacks_apply_together` | Trusted-proxy configuration tests when proxy support lands |
+| Request ID trust | `crates/sefir/tests/framework.rs::client_supplied_request_ids_are_replaced`; `tests/security.rs::default_headers_request_ids_and_fallbacks_apply_together` | Trusted upstream ID preservation behind an explicit gateway option |
+| Trusted proxies | `sefir-security` tests `forwarded_headers_from_untrusted_peers_are_ignored`, `trusted_proxy_forwarded_for_is_walked_right_to_left`, `hsts_uses_forwarded_proto_only_from_trusted_peers_with_one_value` | RFC 7239 `Forwarded` parser; multi-hop integration tests with a real proxy |
+| SSRF client | `sefir-security` tests `blocks_private_special_and_metadata_addresses`, `allows_public_unicast_addresses`, `rejects_bad_urls_schemes_ports_hosts_and_local_targets_without_network`, `follows_validated_redirects_and_rewrites_post_on_303` | Live DNS rebinding simulation with a controllable resolver; webhook signature helper tests; periodic IP-range review |
+| Secrets | `sefir-core` `secret::tests` for redaction, serialization, deserialization, and expose round-trip | Constant-time comparison helper for auth; config dump tests once config loading exists |
+| Production preflight | `crates/sefir/tests/security.rs::production_preflight_requires_hosts_timeout_and_no_docs` | Expand after auth secrets/config exist; test against `examples/production` |
 | Security headers / HSTS | `crates/sefir-security/src/lib.rs::tests::default_security_headers_are_added`, `hsts_is_only_emitted_for_https_requests` | Header audit against OWASP Secure Headers Project and a browser-facing example |
 | CORS | `crates/sefir-security/src/lib.rs::tests::cors_preflight_and_actual_requests_follow_the_allowlist`, `cors_wildcard_omits_credentials_and_echoes_star`; `crates/sefir/tests/security.rs::cors_preflight_and_actual_requests_work_through_app` | ZAP/browser preflight tests against `examples/secure-api` |
 | Limits, timeout, concurrency | `sefir-security` tests `oversized_uri_and_headers_are_rejected_with_problem_details`, `slow_handlers_time_out_with_503_and_security_headers`, `concurrency_cap_rejects_excess_in_flight_requests`; facade `body_limit_from_security_config_is_enforced` | Load tests, per-route limits, compressed-body tests if decompression is added |

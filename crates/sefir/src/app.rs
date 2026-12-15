@@ -1,3 +1,4 @@
+use std::fmt;
 use std::net::SocketAddr;
 
 use axum::Router;
@@ -180,6 +181,53 @@ impl App {
         self
     }
 
+    /// Returns configuration problems that make this app unsuitable for an
+    /// internet-facing production deployment.
+    ///
+    /// Reported issues currently include an empty security host allowlist, a
+    /// disabled request timeout, and interactive docs being enabled. This is
+    /// an initial fail-closed preflight, not a complete security audit.
+    #[must_use]
+    pub fn production_issues(&self) -> Vec<&'static str> {
+        #[allow(unused_mut)]
+        let mut issues = self.security.production_issues();
+        #[cfg(feature = "docs")]
+        if self.docs_path.is_some() {
+            issues.push(
+                "interactive docs are enabled; build the app without .docs(...) or protect the docs path at the edge",
+            );
+        }
+        issues
+    }
+
+    /// Refuses a production configuration when [`App::production_issues`]
+    /// reports any problem.
+    ///
+    /// Call this in `main` before serving when the same binary runs in
+    /// production. The recommended pattern is to make production settings
+    /// explicit (for example, behind a `--production` flag or environment
+    /// check) and treat an error here as fatal:
+    ///
+    /// ```no_run
+    /// # use sefir::prelude::*;
+    /// # fn build_app() -> App { App::new() }
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let app = build_app();
+    /// if std::env::var("SEFIR_ENV").as_deref() == Ok("production") {
+    ///     app.validate_production()?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn validate_production(&self) -> Result<(), ProductionConfigError> {
+        let issues = self.production_issues();
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(ProductionConfigError { issues })
+        }
+    }
+
     /// Finalizes the application into a stateless HTTP router.
     ///
     /// This is an escape hatch for embedding Sefir in an existing Axum/Tower
@@ -264,6 +312,36 @@ impl App {
         .await
     }
 }
+
+/// Error returned by [`App::validate_production`] when production
+/// configuration is unsafe or incomplete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductionConfigError {
+    issues: Vec<&'static str>,
+}
+
+impl ProductionConfigError {
+    /// Returns the individual configuration problems.
+    #[must_use]
+    pub fn issues(&self) -> &[&'static str] {
+        &self.issues
+    }
+}
+
+impl fmt::Display for ProductionConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "refusing production configuration: ")?;
+        for (index, issue) in self.issues.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            f.write_str(issue)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ProductionConfigError {}
 
 fn handle_panic(payload: Box<dyn std::any::Any + Send>) -> Response {
     let message = if let Some(message) = payload.downcast_ref::<&'static str>() {

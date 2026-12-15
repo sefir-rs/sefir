@@ -8,10 +8,12 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 
 > **Project status: pre-1.0, experimental.** The API is unstable and the
 > project has **not** been independently audited. The v0.2 HTTP security
-> baseline is partly in place (security headers, CORS, limits, timeouts,
-> rate limiting, panic catching), but authentication, CSRF, trusted-proxy
-> handling, and the fail-closed production profile are still missing. Do not
-> expose a Sefir app directly to the public internet yet. See
+> baseline is partly in place: security headers, CORS, limits, timeouts, rate
+> limiting, panic catching, trusted-proxy handling, an optional SSRF-safe
+> outbound client, `Secret<T>`, and an initial production preflight. Still
+> missing: authentication/authorization, CSRF protection, per-route limits,
+> shared rate-limit storage, and a complete fail-closed production profile.
+> Do not expose a Sefir app directly to the public internet yet. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
 ## Why Sefir?
@@ -28,8 +30,13 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
   errors are logged server-side and return a generic message to clients.
 - **Secure defaults from day one.** Security headers, URI/header/body limits,
   request timeouts, panic catching, and fresh request IDs are on by default.
-  CORS is an explicit allowlist, rate limiting is per direct peer, docs are
-  opt-in, and workspace crates forbid `unsafe` code.
+  CORS is an explicit allowlist, forwarded headers are trusted only from
+  configured proxy CIDRs, secrets can be wrapped in `Secret<T>` to redact and
+  zeroize them, and docs are opt-in. Workspace crates forbid `unsafe` code.
+- **SSRF-aware outbound calls.** The optional `client` feature ships
+  `SafeHttpClient`: HTTPS-only by default, standard ports, public-address-only
+  DNS validation, pinned resolution against rebinding, re-validated redirects,
+  no proxy environment variables, and bounded responses.
 - **Modular by design.** The core stays small; official security, auth, data,
   observability, and CLI crates arrive as separately versioned pieces.
 
@@ -119,10 +126,11 @@ cargo run -p sefir-example-todo
 | Validation | `#[derive(Validate)]` with `length(min, max)`, `range(min, max)`, `email`, and `skip`; nested structs, `Option<T>`, and `Vec<T>` validation; paths follow serialized field names |
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
-| Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limits; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), per-peer in-memory rate limiting with `Retry-After`/`X-RateLimit-*`, concurrency cap, HSTS behind `assume_https(true)` |
+| Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs (right-to-left `X-Forwarded-For`, single-value `X-Forwarded-Proto`). Feature `client`: `SafeHttpClient` with SSRF protections |
+| Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, or enabled interactive docs (initial check, not a full audit) |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
-| Features | `openapi` (default) and `docs` (default, requires `openapi`). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
+| Features | `openapi` (default), `docs` (default, requires `openapi`), and `client` (optional SSRF-safe outbound HTTP). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
 | Examples | `examples/hello` and `examples/todo`, with end-to-end tests for CRUD, validation, error mapping, OpenAPI, and docs |
 | Hardening groundwork | Fuzz target sources in `fuzz/`, Criterion in-memory baseline in `docs/benchmarks/v0.1-in-memory.md`, release checklist in `docs/release-checklist.md` |
 
@@ -134,13 +142,18 @@ sefir = "0.1"
 
 # Or drop OpenAPI/docs generation entirely:
 sefir = { version = "0.1", default-features = false }
+
+# Add the SSRF-safe outbound HTTP client:
+sefir = { version = "0.1", features = ["client"] }
 ```
 
 With `default-features = false`, `App::openapi` and `App::docs` do not exist;
 `routes![...]` still works, `status = ...` still applies, and OpenAPI schema
 generation (including the `Schema` bound on extractor DTOs) is omitted at macro
 expansion time. Use `features = ["openapi"]` to keep the JSON spec without the
-interactive docs page.
+interactive docs page. The `client` feature adds `reqwest` + rustls and exposes
+`SafeHttpClient`, `SafeHttpError`, `SafeResponse`, and `is_public_ip` through
+the prelude and crate root.
 
 Status codes from route attributes apply to handlers that return `200 OK`
 (the normal `Json<T>` case). Error responses and handlers that explicitly
@@ -150,11 +163,11 @@ return another status (such as `204 No Content`) keep their own status.
 
 These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 
-- Remaining v0.2 work: CSRF protection, trusted-proxy parsing (forwarded
-  headers are currently ignored, so client IPs and HTTPS detection do not
-  trust proxies), per-route body limits, Redis/shared rate-limit storage,
-  `SafeHttpClient` with SSRF protections, `Secret<T>` redaction, and the
-  fail-closed production profile. Request decompression is not implemented, so
+- Remaining v0.2 work: CSRF protection, per-route body limits, Redis/shared
+  rate-limit storage, RFC 7239 `Forwarded` parsing, a client-IP extension for
+  handlers, ZAP/fuzz automation, and a more complete fail-closed production
+  profile (it currently checks only host allowlist, timeout, and docs; auth
+  secrets do not exist yet). Request decompression is not implemented, so
   there is no compressed-body path yet.
 - `sefir-auth`: Argon2id passwords, JWT/JWKS, sessions, API keys, OAuth2/OIDC,
   RBAC/ABAC, and audit events. `security = "bearer"` currently only documents
@@ -194,12 +207,16 @@ let security = Security::new()
             .allow_methods(["GET", "POST"])
             .allow_headers(["authorization", "content-type"]),
     )
+    .trusted_proxies(["10.0.0.0/8"]) // only if these really are your proxies
     .max_body_bytes(256 * 1024)
     .max_concurrency(1_024)
     .request_timeout(Duration::from_secs(15))
     .rate_limit(RateLimit::new(600, Duration::from_secs(60)));
 
 let app = App::new().security(security).routes(routes![/* ... */]);
+
+// In production, fail closed on weak configuration before serving:
+app.validate_production()?;
 ```
 
 Important properties of this first security slice:
@@ -209,14 +226,20 @@ Important properties of this first security slice:
   `cors_origin_denied`, `cors_method_denied`, `cors_headers_denied`).
 - Security headers are applied to successes, framework errors, middleware
   rejections, and caught panics.
-- Rate limiting uses the direct peer address only; `X-Forwarded-For` and
-  similar headers are ignored, so clients cannot rotate spoofed headers to
-  bypass limits. In-memory buckets are process-local and bounded.
+- Rate limiting uses the direct peer address. Only when that peer is inside
+  `trusted_proxies` does the middleware parse `X-Forwarded-For` (right to left,
+  skipping trusted hops) for the client address. Spoofed values prepended by a
+  client cannot rotate the bucket; malformed chains fall back to the proxy
+  address. RFC 7239 `Forwarded` is not parsed.
 - CORS is deny-by-default; wildcard origin and credentials cannot be combined
   (the builder panics at startup), and wildcard request headers are rejected.
-- HSTS is emitted only when the middleware considers the request HTTPS
-  (`assume_https(true)` for a trusted TLS-terminating proxy). Forwarded headers
-  are not trusted for HTTPS detection in this version.
+- HSTS is emitted only when the middleware considers the request HTTPS: an
+  HTTPS URI, `assume_https(true)`, or — for a trusted direct proxy — exactly one
+  `X-Forwarded-Proto: https` value. Multi-hop or repeated values are ignored.
+- `SafeHttpClient` (feature `client`) resolves the destination once, rejects
+  any non-public answer, pins the verified address for the connection, and
+  repeats every check for each redirect hop. `allow_private_networks(true)` and
+  `allow_http(true)` are explicit, security-sensitive opt-outs.
 
 ## Workspace layout
 

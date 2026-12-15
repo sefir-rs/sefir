@@ -13,6 +13,7 @@ pub mod extract;
 pub mod response;
 pub mod route;
 pub mod schema;
+pub mod secret;
 pub mod state;
 pub mod validate;
 
@@ -23,6 +24,7 @@ pub use route::{
     Method, ParamDoc, ParamLocation, RequestBodyDoc, ResponseDoc, RouteEntry, RouteSpec,
 };
 pub use schema::Schema;
+pub use secret::Secret;
 pub use state::SefirState;
 pub use validate::{
     EmailCheck, FieldError, LengthCheck, RangeCheck, Validate, ValidationErrors, is_valid_email,

@@ -84,6 +84,26 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   CORS is deny-by-default with explicit origin/method/header allowlists;
   wildcard origin with credentials and wildcard request headers are rejected at
   configuration time, and preflight failures return `403` Problem Details.
+- **Trusted proxies:** forwarding headers are ignored unless the direct peer is
+  inside `Security::trusted_proxies`. For trusted peers, `X-Forwarded-For` is
+  walked right to left skipping trusted hops, so client-prepended values cannot
+  rotate rate-limit buckets. HSTS uses `X-Forwarded-Proto` only for a single,
+  unambiguous `https` value. Malformed chains fall back to the direct peer and
+  can only make limits stricter. RFC 7239 `Forwarded` is not parsed.
+- **SSRF-safe outbound client (optional `client` feature):** `SafeHttpClient`
+  allows HTTPS (and `http` only when explicitly enabled), checks port and host
+  allowlists, resolves each hostname once and rejects the request if any answer
+  is non-public, pins the verified address for the connection to prevent DNS
+  rebinding, disables proxy environment settings and automatic redirects,
+  re-validates every redirect hop, and enforces redirect-count, timeout, and
+  response-size limits. Private/loopback/link-local/metadata, documentation,
+  NAT64, 6to4, Teredo, and other special-use ranges are blocked by default.
+- **Secrets:** `Secret<T>` redacts `Debug`, `Display`, and `Serialize` output,
+  requires explicit `expose_secret()` for access, and zeroizes the inner value
+  on drop via `zeroize`.
+- **Production preflight:** `App::validate_production()` fails on an empty host
+  allowlist, a disabled request timeout, or enabled interactive docs. This is
+  an initial preflight, not a complete production audit.
 - **Input validation and errors:** JSON, query, and path extraction failures
   return `application/problem+json`; content-type and size failures map to
   `415` and `413`. Derived validation limits string/collection lengths and
@@ -109,15 +129,25 @@ internet-facing hardened software:
   route option only adds declarative metadata to OpenAPI.
 - No CSRF protection yet. No cookie-authenticated sessions exist in the
   framework either; CSRF defenses will land with the auth/session work.
-- No trusted-proxy support. `X-Forwarded-For`, `Forwarded`, and
-  `X-Forwarded-Proto` are ignored for peer identity and HTTPS detection, which
-  prevents spoofing but means rate limits see the proxy's address and HSTS
-  needs `assume_https(true)` behind a TLS proxy.
-- No per-route body limits, shared/Redis rate-limit storage, or production
-  profile that refuses weak configuration. There is no request decompression,
-  so compressed-body attacks are not yet a reachable path.
-- No `SafeHttpClient`/SSRF helper yet; outbound requests are the application's
-  responsibility.
+- Trusted-proxy support covers `X-Forwarded-For` and single-value
+  `X-Forwarded-Proto` only; RFC 7239 `Forwarded` and other `X-Forwarded-*`
+  headers are not parsed. Handlers extracting `ConnectInfo<SocketAddr>` still
+  see the proxy peer address; only the security middleware derives the client
+  address. Misconfigured proxies that do not append/sanitize forwarding headers
+  can weaken these guarantees, so only controlled proxies may be listed.
+- No per-route body limits, shared/Redis rate-limit storage, or complete
+  fail-closed production profile. The current production preflight checks only
+  host allowlist, timeout, and docs. There is no request decompression, so
+  compressed-body attacks are not yet a reachable path.
+- `SafeHttpClient` is optional (`client` feature), supports only `get` and
+  `post_json`, and does not yet pool connections or support custom headers.
+  `allow_private_networks(true)` and `allow_http(true)` disable core SSRF
+  protections and must be treated as security-sensitive configuration.
+- `Secret<T>` protects formatting, serialization, and drop-time wiping, but
+  equality is ordinary `PartialEq` (not constant-time), and `expose_secret()`
+  returns the plain value by design. Clones create additional copies that are
+  zeroized when each clone is dropped; the OS or allocator may have copied
+  values before that.
 - No built-in TLS termination. Terminate TLS at a properly configured reverse
   proxy and use `assume_https(true)` for HSTS.
 - The interactive docs page loads the Scalar bundle from jsDelivr. It is

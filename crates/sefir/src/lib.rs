@@ -51,22 +51,27 @@
 mod app;
 mod test_client;
 
-pub use app::App;
+pub use app::{App, ProductionConfigError};
 pub use sefir_core::{
     ApiError, ApiResult, FieldError, Json, Method, NoContent, PROBLEM_TYPE_BASE, Path,
-    ProblemDetails, Query, Schema, SefirState, State, Validate, Validated, ValidationErrors,
-    is_valid_email, problem_type_uri, routes,
+    ProblemDetails, Query, Schema, Secret, SefirState, State, Validate, Validated,
+    ValidationErrors, is_valid_email, problem_type_uri, routes,
 };
 pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
 pub use sefir_security::{Cors, HeaderPolicy, Hsts, RateLimit, Security};
+#[cfg(feature = "client")]
+pub use sefir_security::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_ip};
 
 /// The items most applications import with `use sefir::prelude::*;`.
 pub mod prelude {
     pub use crate::{App, routes};
     pub use sefir_core::{
-        ApiError, ApiResult, Json, NoContent, Path, Query, Schema, State, Validate, Validated,
+        ApiError, ApiResult, Json, NoContent, Path, Query, Schema, Secret, State, Validate,
+        Validated,
     };
     pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
+    #[cfg(feature = "client")]
+    pub use sefir_security::SafeHttpClient;
     pub use sefir_security::{Cors, HeaderPolicy, Hsts, RateLimit, Security};
 }
 

@@ -207,6 +207,49 @@ async fn cors_preflight_and_actual_requests_work_through_app() {
     assert_eq!(denied.header("x-content-type-options"), Some("nosniff"));
 }
 
+#[test]
+fn production_preflight_requires_hosts_timeout_and_no_docs() {
+    let default_app = base_app();
+    let issues = default_app.production_issues();
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].contains("allowed_hosts"));
+    let error = default_app
+        .validate_production()
+        .expect_err("default app is not production-ready");
+    assert!(
+        error
+            .to_string()
+            .contains("refusing production configuration")
+    );
+    assert!(error.to_string().contains("allowed_hosts"));
+    assert_eq!(error.issues().len(), 1);
+
+    let hardened = base_app().security(Security::new().allowed_hosts(["api.example.com"]));
+    assert!(hardened.production_issues().is_empty());
+    assert!(hardened.validate_production().is_ok());
+
+    let no_timeout = base_app().security(
+        Security::new()
+            .allowed_hosts(["api.example.com"])
+            .disable_request_timeout(),
+    );
+    let issues = no_timeout.production_issues();
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].contains("request timeout"));
+
+    #[cfg(feature = "openapi")]
+    {
+        let with_docs = base_app()
+            .security(Security::new().allowed_hosts(["api.example.com"]))
+            .openapi("Production Test", "1.0.0")
+            .docs("/docs");
+        let issues = with_docs.production_issues();
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("docs"));
+        assert!(with_docs.validate_production().is_err());
+    }
+}
+
 #[tokio::test]
 async fn body_limit_from_security_config_is_enforced() {
     let client = TestClient::new(base_app().security(Security::new().max_body_bytes(16)));

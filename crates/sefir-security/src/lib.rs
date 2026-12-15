@@ -17,11 +17,13 @@
 
 #![doc(html_root_url = "https://docs.rs/sefir-security/0.1.0")]
 
+#[cfg(feature = "client")]
+pub mod client;
 mod cors;
 mod headers;
 mod rate_limit;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,9 +31,12 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use ipnet::IpNet;
 use sefir_core::ApiError;
 use tokio::sync::Semaphore;
 
+#[cfg(feature = "client")]
+pub use client::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_ip};
 pub use cors::Cors;
 pub use headers::{HeaderPolicy, Hsts};
 pub use rate_limit::RateLimit;
@@ -50,6 +55,7 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// |---|---|
 /// | Security headers | [`HeaderPolicy::default`] (CSP `frame-ancestors 'none'`, nosniff, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP `same-origin`) |
 /// | Host allowlist | empty (any host) — configure in production |
+/// | Trusted proxies | none — all forwarded headers are ignored |
 /// | CORS | disabled (deny by default; enable with [`Security::cors`]) |
 /// | Max request URI | 8 KiB |
 /// | Max header count / value size | 100 headers / 8 KiB per value |
@@ -92,6 +98,7 @@ pub struct Security {
     headers: HeaderPolicy,
     cors: Option<Cors>,
     allowed_hosts: Vec<String>,
+    trusted_proxies: Vec<IpNet>,
     max_uri_bytes: usize,
     max_header_count: usize,
     max_header_value_bytes: usize,
@@ -108,6 +115,7 @@ impl Default for Security {
             headers: HeaderPolicy::default(),
             cors: None,
             allowed_hosts: Vec::new(),
+            trusted_proxies: Vec::new(),
             max_uri_bytes: DEFAULT_MAX_URI_BYTES,
             max_header_count: DEFAULT_MAX_HEADER_COUNT,
             max_header_value_bytes: DEFAULT_MAX_HEADER_VALUE_BYTES,
@@ -167,6 +175,48 @@ impl Security {
             .into_iter()
             .map(|host| host.into().trim().to_ascii_lowercase())
             .filter(|host| !host.is_empty())
+            .collect();
+        self
+    }
+
+    /// Marks CIDR ranges as trusted reverse proxies.
+    ///
+    /// Forwarded headers are ignored completely unless the direct peer address
+    /// belongs to one of these ranges. For a request from a trusted proxy:
+    ///
+    /// - `X-Forwarded-For` is walked from right to left, skipping addresses
+    ///   inside trusted ranges. The first untrusted address is the client and
+    ///   becomes the rate-limit key. Values prepended by the client on the left
+    ///   are never reached, so spoofed entries cannot rotate the bucket.
+    /// - `X-Forwarded-Proto` is used for HSTS only when exactly one header
+    ///   carrying exactly one value (`http` or `https`) is present. Ambiguous,
+    ///   multi-hop, or repeated values are ignored.
+    /// - Malformed forwarding data falls back to the direct peer address, which
+    ///   can only make limits stricter, never bypass them.
+    ///
+    /// `Forwarded` (RFC 7239) is not parsed; only the de-facto
+    /// `X-Forwarded-For` and `X-Forwarded-Proto` headers are understood.
+    ///
+    /// Only list proxies you control, and make sure they overwrite or strip
+    /// forwarding headers from untrusted clients as appropriate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any entry is not valid CIDR notation (for example
+    /// `10.0.0.0/8`, `192.168.1.10/32`, or `fd00::/8`).
+    #[must_use]
+    pub fn trusted_proxies<I, S>(mut self, networks: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.trusted_proxies = networks
+            .into_iter()
+            .map(|network| {
+                let text = network.as_ref().trim();
+                text.parse::<IpNet>()
+                    .unwrap_or_else(|_| panic!("`{text}` is not valid CIDR notation"))
+            })
             .collect();
         self
     }
@@ -280,19 +330,44 @@ impl Security {
         self
     }
 
+    /// Returns configuration problems that make this policy unsuitable for an
+    /// internet-facing production deployment.
+    ///
+    /// Currently reported:
+    ///
+    /// - `allowed_hosts` is empty (any `Host` header is accepted);
+    /// - the request timeout is disabled.
+    ///
+    /// This is an initial production preflight. It does not replace review of
+    /// TLS termination, docs exposure, secrets, authentication policy, or
+    /// edge protections.
+    #[must_use]
+    pub fn production_issues(&self) -> Vec<&'static str> {
+        let mut issues = Vec::new();
+        if self.allowed_hosts.is_empty() {
+            issues.push(
+                "Security::allowed_hosts is empty; configure the hosts this service answers to",
+            );
+        }
+        if self.request_timeout.is_none() {
+            issues.push(
+                "request timeout is disabled; enable Security::request_timeout for production",
+            );
+        }
+        issues
+    }
+
     /// Treats every request as HTTPS for HSTS purposes.
     ///
-    /// Enable this only when Sefir runs behind a trusted TLS-terminating proxy
-    /// or load balancer that clients cannot bypass. Forwarded headers are not
-    /// consulted by this version of the middleware.
+    /// Use this when Sefir runs behind a TLS-terminating proxy that clients
+    /// cannot bypass and which does not provide a usable
+    /// `X-Forwarded-Proto`. Prefer [`Security::trusted_proxies`] when the proxy
+    /// sets that header, because it avoids sending HSTS on any plain-HTTP path
+    /// that reaches the application directly.
     #[must_use]
     pub fn assume_https(mut self, assume: bool) -> Self {
         self.assume_https = assume;
         self
-    }
-
-    fn is_https(&self, request: &Request) -> bool {
-        self.assume_https || request.uri().scheme_str() == Some("https")
     }
 }
 
@@ -306,13 +381,23 @@ pub async fn middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    let is_https = security.is_https(&request);
-    let mut response = enforce(&security, request, next).await;
+    let direct_peer = direct_peer(&request);
+    let peer_trusted =
+        direct_peer.is_some_and(|peer| is_trusted_proxy(&security.trusted_proxies, peer));
+    let is_https = security.assume_https
+        || request.uri().scheme_str() == Some("https")
+        || (peer_trusted && forwarded_proto_is_https(request.headers()));
+    let mut response = enforce(&security, request, next, peer_trusted).await;
     headers::apply_headers(&security.headers, &mut response, is_https);
     response
 }
 
-async fn enforce(security: &Security, request: Request, next: Next) -> Response {
+async fn enforce(
+    security: &Security,
+    request: Request,
+    next: Next,
+    peer_trusted: bool,
+) -> Response {
     if request.uri().to_string().len() > security.max_uri_bytes {
         return problem(
             StatusCode::URI_TOO_LONG,
@@ -352,10 +437,13 @@ async fn enforce(security: &Security, request: Request, next: Next) -> Response 
             .headers()
             .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
 
-    let peer_ip = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|connect_info| connect_info.0.ip());
+    let peer_ip = direct_peer(&request).map(|peer| {
+        if peer_trusted {
+            forwarded_client_ip(request.headers(), peer, &security.trusted_proxies)
+        } else {
+            peer
+        }
+    });
 
     let rate_headers = match &security.rate_limit {
         Some(limiter) => match limiter.check(peer_ip) {
@@ -446,6 +534,69 @@ async fn enforce(security: &Security, request: Request, next: Next) -> Response 
     }
 
     response
+}
+
+fn direct_peer(request: &Request) -> Option<IpAddr> {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect_info| connect_info.0.ip().to_canonical())
+}
+
+fn is_trusted_proxy(trusted_proxies: &[IpNet], peer: IpAddr) -> bool {
+    trusted_proxies
+        .iter()
+        .any(|network| network.contains(&peer))
+}
+
+/// Resolves the client address from `X-Forwarded-For` for a trusted direct
+/// peer. Entries are consumed right to left, skipping trusted proxy hops, so
+/// values prepended by the client are never selected.
+fn forwarded_client_ip(
+    headers: &HeaderMap,
+    direct_peer: IpAddr,
+    trusted_proxies: &[IpNet],
+) -> IpAddr {
+    let mut chain = Vec::new();
+    for value in headers.get_all("x-forwarded-for") {
+        let Ok(value) = value.to_str() else {
+            return direct_peer;
+        };
+        for token in value.split(',') {
+            let token = token.trim();
+            if token.is_empty() {
+                return direct_peer;
+            }
+            let Ok(address) = token.parse::<IpAddr>() else {
+                return direct_peer;
+            };
+            chain.push(address.to_canonical());
+        }
+    }
+
+    for address in chain.iter().rev() {
+        if !is_trusted_proxy(trusted_proxies, *address) {
+            return *address;
+        }
+    }
+    chain.first().copied().unwrap_or(direct_peer)
+}
+
+/// Returns `true` only for a single, unambiguous `X-Forwarded-Proto: https`.
+/// Comma-separated or repeated values are ignored.
+fn forwarded_proto_is_https(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all("x-forwarded-proto").iter();
+    let Some(value) = values.next() else {
+        return false;
+    };
+    if values.next().is_some() {
+        return false;
+    }
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    let value = value.trim();
+    !value.contains(',') && value.eq_ignore_ascii_case("https")
 }
 
 fn host_is_allowed(allowed_hosts: &[String], request: &Request) -> bool {
@@ -807,6 +958,154 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    }
+
+    fn proxied_request(peer: [u8; 4], forwarded_for: &'static str) -> Request<Body> {
+        let mut request = get_ok();
+        request
+            .headers_mut()
+            .insert("x-forwarded-for", HeaderValue::from_static(forwarded_for));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((peer, 12345))));
+        request
+    }
+
+    #[tokio::test]
+    async fn forwarded_headers_from_untrusted_peers_are_ignored() {
+        let security = Security::new().rate_limit(RateLimit::new(1, Duration::from_secs(60)));
+        let app = app(security);
+
+        let first = proxied_request([203, 0, 113, 5], "198.51.100.10");
+        let (status, _, _) = send(&app, first).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Rotating the spoofed header does not create a new bucket because the
+        // direct peer is not a trusted proxy.
+        let second = proxied_request([203, 0, 113, 5], "198.51.100.11");
+        let (status, _, problem) = send(&app, second).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(problem["code"], "rate_limited");
+    }
+
+    #[tokio::test]
+    async fn trusted_proxy_forwarded_for_is_walked_right_to_left() {
+        let security = Security::new()
+            .trusted_proxies(["10.0.0.0/8"])
+            .rate_limit(RateLimit::new(1, Duration::from_secs(60)));
+        let app = app(security);
+
+        // Direct peer 10.0.0.5 is trusted; 10.0.0.4 is the previous trusted
+        // hop, and 198.51.100.10 is the client.
+        let (status, _, _) = send(
+            &app,
+            proxied_request([10, 0, 0, 5], "198.51.100.10, 10.0.0.4"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // A value prepended by the client sits to the left of the real client
+        // address and must not change the rate-limit bucket.
+        let (status, _, problem) = send(
+            &app,
+            proxied_request([10, 0, 0, 5], "1.2.3.4, 198.51.100.10, 10.0.0.4"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(problem["code"], "rate_limited");
+
+        // A different real client behind the same proxy gets its own bucket.
+        let (status, _, _) = send(
+            &app,
+            proxied_request([10, 0, 0, 5], "198.51.100.11, 10.0.0.4"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Malformed forwarding data falls back to the direct peer address,
+        // which is a stricter bucket shared by all such requests.
+        let (status, _, _) = send(&app, proxied_request([10, 0, 0, 5], "not-an-ip")).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, problem) = send(&app, proxied_request([10, 0, 0, 5], "not-an-ip")).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(problem["code"], "rate_limited");
+    }
+
+    #[tokio::test]
+    async fn hsts_uses_forwarded_proto_only_from_trusted_peers_with_one_value() {
+        let headers = HeaderPolicy {
+            hsts: Some(Hsts::new(Duration::from_secs(31_536_000))),
+            ..HeaderPolicy::default()
+        };
+        let app = app(Security::new()
+            .headers(headers)
+            .trusted_proxies(["10.0.0.0/8", "fd00::/8"]));
+
+        let trusted_https = |value: &'static str| {
+            let mut request = get_ok();
+            request
+                .headers_mut()
+                .insert("x-forwarded-proto", HeaderValue::from_static(value));
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 5], 12345))));
+            request
+        };
+
+        let (status, response_headers, _) = send(&app, trusted_https("https")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            response_headers[header::STRICT_TRANSPORT_SECURITY],
+            "max-age=31536000"
+        );
+
+        let (_, response_headers, _) = send(&app, trusted_https("http")).await;
+        assert!(!response_headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
+
+        // Multi-hop and comma-separated values are ambiguous, so they are ignored.
+        let (_, response_headers, _) = send(&app, trusted_https("https, http")).await;
+        assert!(!response_headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
+
+        let mut repeated = get_ok();
+        repeated
+            .headers_mut()
+            .append("x-forwarded-proto", HeaderValue::from_static("http"));
+        repeated
+            .headers_mut()
+            .append("x-forwarded-proto", HeaderValue::from_static("https"));
+        repeated
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 5], 12345))));
+        let (_, response_headers, _) = send(&app, repeated).await;
+        assert!(!response_headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
+
+        // An untrusted peer cannot enable HSTS by sending the header itself.
+        let mut untrusted = get_ok();
+        untrusted
+            .headers_mut()
+            .insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        untrusted
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 5], 12345))));
+        let (_, response_headers, _) = send(&app, untrusted).await;
+        assert!(!response_headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
+
+        // IPv6 trusted proxies are canonicalized and matched too.
+        let mut ipv6_proxy = get_ok();
+        ipv6_proxy
+            .headers_mut()
+            .insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        ipv6_proxy
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((
+                [0xfd00, 0, 0, 0, 0, 0, 0, 1],
+                12345,
+            ))));
+        let (_, response_headers, _) = send(&app, ipv6_proxy).await;
+        assert_eq!(
+            response_headers[header::STRICT_TRANSPORT_SECURITY],
+            "max-age=31536000"
+        );
     }
 
     #[tokio::test]

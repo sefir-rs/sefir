@@ -19,6 +19,8 @@ cd sefir
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p sefir-security --features client --lib
+cargo check -p sefir --no-default-features --lib --tests
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo audit
 ```

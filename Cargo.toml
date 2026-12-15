@@ -32,7 +32,9 @@ sefir-openapi = { path = "crates/sefir-openapi", version = "0.1.0" }
 sefir-security = { path = "crates/sefir-security", version = "0.1.0" }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+futures-util = { version = "0.3.34", features = ["std"] }
 http = "1.6"
+ipnet = "2.12.3"
 quote = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -44,6 +46,7 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 trybuild = "1.0.127"
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
+zeroize = "1.9.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

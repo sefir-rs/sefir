@@ -24,6 +24,8 @@ default = ["openapi", "docs"]
 openapi = ["dep:sefir-openapi", "sefir-macros/openapi"]
 # Serve the interactive docs page via `App::docs(...)`. Requires `openapi`.
 docs = ["openapi"]
+# SSRF-resistant outbound HTTP client (`SafeHttpClient`).
+client = ["sefir-security/client"]
 
 [dependencies]
 axum.workspace = true

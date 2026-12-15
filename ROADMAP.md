@@ -50,16 +50,28 @@ a phase ends when its gate is met, not when a calendar says so.
 - [x] Host allowlist (exact match, including optional port).
 - [x] Panic catching and normalized sanitized `500` Problem Details.
 - [x] `cargo-deny` and dependency policy gates in local checks and CI.
+- [x] Trusted-proxy CIDR allowlist: right-to-left `X-Forwarded-For` client
+      resolution (spoof-resistant against client-prepended entries) and
+      single-value `X-Forwarded-Proto` for HSTS, with malformed chains falling
+      back to the direct peer. Covered by spoofing tests.
+- [x] `SafeHttpClient` behind optional `client` feature: HTTPS-only default,
+      host/port allowlists, public-address-only classification (IPv4/IPv6
+      special-use and metadata ranges), DNS pinning against rebinding, manual
+      redirect re-validation, no proxies, bounded time/size/redirects, typed
+      errors. Covered by local-server integration tests.
+- [x] `Secret<T>`: redacted `Debug`/`Display`/`Serialize`, explicit
+      `expose_secret()`, zeroize-on-drop via `zeroize`.
+- [x] Initial production preflight: `App::validate_production()` refuses an
+      empty host allowlist, disabled request timeout, or enabled docs.
 - [ ] CSRF protection for cookie-authenticated unsafe methods (pairs with the
       auth/session work in v0.3).
-- [ ] Trusted-proxy parsing for `Forwarded` / `X-Forwarded-*` with explicit
-      CIDR allowlists and spoofing tests; configure client-IP use and HSTS
-      from trusted forwarding data.
+- [ ] RFC 7239 `Forwarded` parser and a first-class client-IP extension for
+      handlers (security middleware already uses the derived address).
 - [ ] Per-route body limits, Redis/shared rate-limit storage, and
       decompression-bomb protection if/when request decompression is added.
-- [ ] `SafeHttpClient` with SSRF protections (scheme allowlist, private/metadata
-      IP blocking, DNS pinning, redirect re-validation, byte/time limits).
-- [ ] Fail-closed production profile and `Secret<T>` redaction.
+- [ ] Complete fail-closed production profile once auth/config secrets exist
+      (JWT/session keys, HSTS policy, banned debug settings, secret redaction
+      in config dumps).
 - [ ] Threat-model v2, ZAP baseline, timed nightly fuzz runs, and an example
       showing the full security policy.
 

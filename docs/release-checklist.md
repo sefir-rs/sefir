@@ -36,6 +36,8 @@ cargo test --workspace --locked
 cargo +1.89.0 test --workspace --locked
 cargo check -p sefir --no-default-features --lib --tests --locked
 cargo test -p sefir --no-default-features --test minimal --locked
+cargo check -p sefir --features client --all-targets --locked
+cargo test -p sefir-security --features client --lib --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo audit
 cargo deny check

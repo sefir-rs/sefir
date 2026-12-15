@@ -34,6 +34,24 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
 - Feature flags `openapi` and `docs`, `trybuild` compile-fail tests, fuzz
   targets in `fuzz/`, Criterion benchmark baseline, release checklist, and
   license files inside each crate package.
+- Trusted-proxy support in `sefir-security`: `Security::trusted_proxies`
+  accepts CIDR ranges. Forwarded headers are ignored from untrusted peers;
+  `X-Forwarded-For` is walked right to left skipping trusted hops, and
+  single-value `X-Forwarded-Proto: https` enables HSTS only from a trusted
+  peer. Malformed chains fall back to the direct peer.
+- `SafeHttpClient` (feature `client`): SSRF-resistant outbound HTTP client with
+  HTTPS-only default, host/port allowlists, public-address-only DNS validation,
+  address pinning against rebinding, manually re-validated redirects, no proxy
+  environment settings, timeouts, and response-size limits. Exposes `get`,
+  `post_json`, `SafeResponse`, `SafeHttpError`, and `is_public_ip`.
+- `Secret<T>` in `sefir-core`: redacts `Debug`, `Display`, and `Serialize`,
+  exposes the value only through `expose_secret()`, supports `Deserialize`, and
+  zeroizes on drop.
+- `Security::production_issues`, `App::production_issues`,
+  `App::validate_production`, and `ProductionConfigError`: initial fail-closed
+  preflight for empty host allowlists, disabled timeouts, and enabled interactive
+  docs.
+- ADR-0005 (trusted proxy model) and ADR-0006 (SSRF-safe HTTP client).
 
 ### Changed
 
