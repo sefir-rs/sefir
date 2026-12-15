@@ -1,6 +1,6 @@
 # Sefir Threat Model (v0.3 development)
 
-- **Version:** 1.5 (v0.1 core + v0.2 security slices + v0.3 auth core, refresh rotation, audit hooks, OIDC PKCE client)
+- **Version:** 1.6 (v0.3 auth core, refresh rotation, audit hooks, OIDC PKCE client, MFA helpers, per-account login limiter)
 - **Last updated:** 2026-12-16
 - **Owner:** Sefir maintainers
 - **Review trigger:** every release, and any change to extractors, validation,
@@ -138,9 +138,13 @@ exists but gaps remain), **Planned** (not present; scheduled).
   logout are not handled; `at_hash` is not defined for EdDSA and is not checked
   there; live-provider interoperability is not yet tested; the test-only
   insecure HTTP flags must stay off in production.
-- **Auth feature gaps:** no MFA/TOTP,
-  no DB/Redis-backed session/refresh/API-key stores, and no automatic Argon2
-  calibration. Refresh-token replay revokes the refresh family but does not
+- **Auth feature gaps:** TOTP/recovery-code helpers exist but no login
+  ceremony wires them into password + second-factor + recovery flows and the
+  example does not require MFA; no DB/Redis-backed session/refresh/API-key
+  stores; no automatic Argon2 calibration. `LoginLimiter` is process-local,
+  keyed by supplied account name, and allows an attacker to lock a known
+  account for the lockout window. Refresh-token replay revokes the refresh
+  family but does not
   revoke already-issued session cookies; `examples/secure-api` is in-memory and
   uses non-`Secure` local-development cookies, demo passwords, and no
   per-account login lockout. Audit events are emitted through a pluggable sink
@@ -221,6 +225,8 @@ exists but gaps remain), **Planned** (not present; scheduled).
 | API keys | `sefir-auth` `api_key::tests`: hashed storage/redaction, tampering/malformed rejection, expiry deletion, revocation | DB store tests; API-key flow in `secure-api` |
 | Refresh tokens | `sefir-auth` `refresh::tests`: rotation chain/family preservation, replay-triggered family revocation, isolation of other families, expiry/revocation/malformed rejection, concurrent-rotation fail-closed; `examples/secure-api` tests: rotation, replay `401`, descendant revoked, audit actions | DB/Redis store atomicity tests; session revocation linked to refresh reuse |
 | Audit hooks | `sefir-auth` `audit::tests`, facade `tests/auth.rs::authentication_events_are_audited_without_credentials`, `examples/secure-api` audit test (events contain actions/subjects; serialized output contains no cookie/CSRF/refresh/API-key/password) | Durable tamper-evident sink integration; log pipeline redaction tests |
+| MFA helpers | `sefir-auth` `mfa::tests`: RFC 6238 SHA-1/SHA-256/SHA-512 test vectors, enrollment URL/secret shape + Debug redaction, replay step rejection, skew window, malformed/wrong codes, recovery-code normalization/constant-time lookup/removal, invalid config/secret rejection | Login-ceremony integration tests (password → TOTP/recovery → session), encrypted secret storage at rest, concurrent recovery-code consumption test |
+| Per-account login limiter | `sefir-auth` `throttle::tests`: lockout after max failures, unlock/reset after lockout, account isolation and normalization, failure-window reset, success clearing, invalid config; `examples/secure-api` test: lockout of alice, bob unaffected, unknown usernames throttled identically | Shared/DB-backed counter tests; risk-based challenge / DoS-resistance review |
 | OIDC / PKCE | `sefir-auth` `oidc::tests` with a local mock provider: discovery + PKCE S256 authorization URL, happy-path code exchange and ID token; state/expiry/missing-code rejection before token exchange; wrong nonce/azp/signature; at_hash helper; token endpoint error and verifier/challenge mismatch; transaction redaction; multi-audience + azp acceptance | Live-provider interoperability (RSA/EC, discovery failure matrix), app callback example with single-use transaction deletion, provider refresh/back-channel logout handling |
 | Authorization / RBAC | facade `tests/auth.rs`: member/admin across sessions, JWT, and API keys; ownership rejection; invalid-bearer-over-cookie precedence; `examples/secure-api` tests: viewer cannot write, non-owner delete gets `404`, admin-only audit | Mutation testing threshold; expanded role/ownership matrix |
 | Limits, timeout, concurrency | `sefir-security` tests `oversized_uri_and_headers_are_rejected_with_problem_details`, `slow_handlers_time_out_with_503_and_security_headers`, `concurrency_cap_rejects_excess_in_flight_requests`; facade `body_limit_from_security_config_is_enforced`, `route_body_limit_overrides_the_global_limit` | Load tests, multipart limits, compressed-body tests if decompression is added |

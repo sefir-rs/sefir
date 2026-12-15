@@ -77,6 +77,7 @@ struct DemoState {
     hasher: PasswordHasher,
     sessions: SessionManager,
     refresh: RefreshTokenManager,
+    throttle: LoginLimiter,
     audit: Arc<MemoryAuditSink>,
     rbac: Rbac,
     todos: Arc<RwLock<BTreeMap<Uuid, StoredTodo>>>,
@@ -107,18 +108,37 @@ async fn login(
     State(state): State<DemoState>,
     Json(input): Json<LoginInput>,
 ) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
+    // Per-account throttle: the same behavior applies to known and unknown
+    // usernames because only the supplied identifier is counted.
+    if matches!(
+        state.throttle.check(&input.username),
+        LoginDecision::Throttled { .. }
+    ) {
+        state.audit.record(
+            AuditEvent::new(AuditAction::LoginFailed, AuditOutcome::Denied)
+                .with_reason("login_throttled"),
+        );
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "login_throttled",
+            "Too many failed login attempts. Please try again later.",
+        ));
+    }
+
     let user = state.users.get(&input.username);
     let valid = state.hasher.verify_or_dummy(
         &input.password,
         user.map(|record| record.password_hash.as_str()),
     );
     let Some(user) = user.filter(|_| valid) else {
+        state.throttle.record_failure(&input.username);
         state.audit.record(
             AuditEvent::new(AuditAction::LoginFailed, AuditOutcome::Failure)
                 .with_reason("invalid_credentials"),
         );
         return Err(ApiError::unauthorized("Invalid username or password."));
     };
+    state.throttle.record_success(&input.username);
 
     let session = state
         .sessions
@@ -374,6 +394,7 @@ pub fn app() -> App {
     })
     .expect("refresh config");
     let audit = Arc::new(MemoryAuditSink::new());
+    let throttle = LoginLimiter::default_limiter();
     let rbac = Rbac::new()
         .grant("member", "todos:read")
         .grant("member", "todos:write")
@@ -390,6 +411,7 @@ pub fn app() -> App {
         hasher,
         sessions,
         refresh,
+        throttle,
         audit,
         rbac,
         todos: Arc::new(RwLock::new(BTreeMap::new())),

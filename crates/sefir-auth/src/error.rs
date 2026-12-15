@@ -19,6 +19,8 @@ pub enum AuthError {
     Token(String),
     /// The operating system random number generator failed.
     Rng(String),
+    /// An MFA/TOTP/recovery-code operation failed.
+    Mfa(String),
 }
 
 impl fmt::Display for AuthError {
@@ -29,6 +31,7 @@ impl fmt::Display for AuthError {
             Self::Password(message) => write!(f, "password operation failed: {message}"),
             Self::Token(message) => write!(f, "token operation failed: {message}"),
             Self::Rng(message) => write!(f, "random number generation failed: {message}"),
+            Self::Mfa(message) => write!(f, "MFA operation failed: {message}"),
         }
     }
 }

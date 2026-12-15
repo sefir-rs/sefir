@@ -121,9 +121,16 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
 - [ ] Live-provider OIDC interoperability tests (RSA/EC keys, discovery
       failure matrix, provider error callbacks), provider refresh-token and
       back-channel logout handling.
-- [ ] MFA/TOTP and recovery codes; account lockout / per-account login
-      throttling in the example; DB/Redis-backed session, refresh, and API-key
-      stores; durable production audit sink.
+- [x] MFA primitives: RFC 6238 TOTP enrollment/verification (replay-step
+      tracking, skew cap, redacted output) and 96-bit one-time recovery codes
+      with constant-time hash lookup (unit-tested against RFC 6238 vectors).
+- [x] Per-account login throttling/lockout (`LoginLimiter`, hashed keys,
+      bounded table, fail-closed capacity), integrated into `secure-api` login
+      with `429 login_throttled` and audit events.
+- [ ] MFA ceremony integration: built-in or example login flow requiring TOTP
+      after password success, enrollment UI/route, recovery-code consumption;
+      DB/Redis-backed session, refresh, and API-key stores; durable production
+      audit sink.
 - [ ] Revoke linked sessions when refresh-token reuse is detected (current
       revocation covers the refresh family only); session/refresh linkage.
 

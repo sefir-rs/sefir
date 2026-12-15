@@ -423,6 +423,7 @@ impl JwtVerifier {
         &self.config
     }
 
+    #[cfg(feature = "oidc")]
     pub(crate) fn contains_kid(&self, kid: &str) -> bool {
         self.keys
             .read()

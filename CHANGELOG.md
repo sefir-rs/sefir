@@ -98,8 +98,17 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   and a local mock-provider test suite.
 - `SafeHttpClient::post_form` for `application/x-www-form-urlencoded` POST
   requests with the same SSRF, redirect, size, and timeout protections.
+- MFA helpers in `sefir-auth`: `TotpConfig`, `TotpAlgorithm`, `TotpEnrollment`,
+  `enroll_totp`, `verify_totp` (replay-step tracking, skew window), and
+  `RecoveryCodes` / `find_recovery_code` (96-bit codes, normalized constant-time
+  hash lookup); RFC 6238 SHA-1/SHA-256/SHA-512 vector tests and redaction tests.
+- `LoginLimiter`, `LoginLimiterConfig`, `LoginDecision`: per-account failure
+  lockout with SHA-256-hashed keys, bounded table, fail-closed capacity, and
+  success clearing; wired into `examples/secure-api` login with tests for
+  lockout, isolation, unknown-account parity, and audit events.
 - ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client),
-  ADR-0007 (authentication model), and ADR-0008 (OIDC Authorization Code + PKCE).
+  ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
+  and ADR-0009 (MFA helpers and per-account login throttling).
 
 ### Changed
 

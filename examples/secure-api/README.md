@@ -4,6 +4,9 @@ A small in-memory Todo API that demonstrates Sefir's authentication and
 authorization pieces together:
 
 - Argon2id password verification with dummy verification for unknown users
+- Per-account login lockout (5 failed attempts within 15 minutes locks that
+  account for 15 minutes and returns `429 login_throttled`; unknown usernames
+  behave the same, other accounts are unaffected)
 - Opaque session cookie (`HttpOnly`, `SameSite=Lax`, local-development config)
 - Per-session CSRF token required in `X-CSRF-Token` for unsafe methods
 - Refresh-token rotation with **reuse detection**: replaying a consumed token

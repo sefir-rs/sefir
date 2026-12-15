@@ -335,6 +335,53 @@ async fn refresh_rotation_and_reuse_detection_revoke_the_family() {
 }
 
 #[tokio::test]
+async fn repeated_failures_lock_only_the_targeted_account() {
+    let client = client();
+
+    for _ in 0..5 {
+        let failed = client
+            .post("/auth/login")
+            .header("host", HOST)
+            .json(&json!({ "username": "alice", "password": "wrong-password" }))
+            .send()
+            .await;
+        assert_problem(&failed, 401, "unauthorized");
+    }
+
+    // Even the correct password is rejected while the account is locked.
+    let locked = client
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": "alice", "password": "alice-demo-password" }))
+        .send()
+        .await;
+    assert_problem(&locked, 429, "login_throttled");
+
+    // A different account is unaffected.
+    let bob = login(&client, "bob", "bob-demo-password").await;
+    assert!(bob.cookie.starts_with("sefir_session="));
+
+    // Unknown usernames are throttled the same way (no enumeration signal
+    // beyond generic failure behavior).
+    for _ in 0..5 {
+        let failed = client
+            .post("/auth/login")
+            .header("host", HOST)
+            .json(&json!({ "username": "nobody", "password": "wrong-password" }))
+            .send()
+            .await;
+        assert_problem(&failed, 401, "unauthorized");
+    }
+    let unknown_locked = client
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": "nobody", "password": "wrong-password" }))
+        .send()
+        .await;
+    assert_problem(&unknown_locked, 429, "login_throttled");
+}
+
+#[tokio::test]
 async fn logout_requires_csrf_and_invalidates_the_session_cookie() {
     let client = client();
     let alice = login(&client, "alice", "alice-demo-password").await;

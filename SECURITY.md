@@ -160,6 +160,20 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   client_id, exp/nbf/iat, nonce constant-time match, azp rules, non-empty sub,
   at_hash for RS/PS/ES). Unknown `kid` triggers one atomic JWKS refresh retry.
   Tokens/transaction Debug output is redacted. See ADR-0008.
+- **MFA helpers:** RFC 6238 TOTP enrollment/verification via `totp-rs`
+  (SHA-1/256/512, 6–8 digits, configurable step, skew capped at 2), returning
+  the matched step so callers enforce one-time use via `last_used_step`;
+  enrollment output redacts secret/URL/recovery codes in `Debug`; 96-bit
+  recovery codes stored as SHA-256 hashes with constant-time lookup and index
+  return for single-use removal. Invalid secret/config never panics.
+- **Per-account login limiter:** `LoginLimiter` hashes normalized account
+  identifiers with SHA-256 before storage, locks an account after repeated
+  failures (default 5 failures/15 min → 15 min lockout), isolates accounts,
+  clears on successful login, and bounds memory at 100,000 accounts (fails
+  closed when full rather than evicting active lockouts). Applied to
+  `examples/secure-api` `/auth/login` with `429 login_throttled` and audit
+  events; tests cover lockout, expiry, isolation, normalization, and unknown
+  usernames.
 - **Secure API example:** `examples/secure-api` combines login, session cookie,
   CSRF enforcement, refresh rotation with reuse detection, RBAC, ownership
   checks, audit log access, and the security middleware; its end-to-end tests
@@ -201,8 +215,18 @@ internet-facing hardened software:
   interoperability (RSA/EC keys, unusual metadata, clock skew) and discovery
   failure matrices are not yet exhaustively tested. `allow_insecure_http(true)`
   and `SafeHttpClient::allow_private_networks(true)` are for local tests only.
-- The auth release does **not** yet include MFA/TOTP, or database/Redis-backed
-  session, refresh, and API-key stores. In-memory stores are lost on restart
+- MFA/TOTP and recovery-code helpers are provided, but no built-in login
+  ceremony wires them into password + second-factor + recovery flows; the
+  application must own encrypted storage of TOTP secrets, atomic consumption of
+  recovery codes and `last_used_step`, and authenticated enrollment. The
+  `examples/secure-api` login flow does not yet require MFA.
+- `LoginLimiter` is in-memory, process-local, keyed by the supplied account
+  name, and intentionally does not reveal whether an account exists. An
+  attacker can lock a known account for the lockout window (account-lockout
+  denial of service); tune window/lockout or add risk-based challenges as
+  needed. Multi-instance deployments need shared counters.
+- The auth release does **not** yet include database/Redis-backed session,
+  refresh, and API-key stores. In-memory stores are lost on restart
   and are not shared across processes. Refresh-token reuse
   revokes refresh tokens in the family, but does not retroactively revoke
   already-issued session cookies; keep session idle/absolute timeouts short
