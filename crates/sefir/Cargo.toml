@@ -17,7 +17,7 @@ categories = ["web-programming::http-server"]
 workspace = true
 
 [features]
-default = ["openapi", "docs"]
+default = ["openapi", "docs", "auth"]
 # Generate route metadata (schemas, parameters, bodies, responses) in the route
 # macros and expose `App::openapi(...)`. Without it, `sefir-openapi` is not
 # compiled and handlers do not need their DTOs to derive `Schema`.
@@ -26,10 +26,13 @@ openapi = ["dep:sefir-openapi", "sefir-macros/openapi"]
 docs = ["openapi"]
 # SSRF-resistant outbound HTTP client (`SafeHttpClient`).
 client = ["sefir-security/client"]
+# Authentication primitives and extractors (`AuthUser`, sessions, JWT, API keys).
+auth = ["dep:sefir-auth"]
 
 [dependencies]
 axum.workspace = true
 http.workspace = true
+sefir-auth = { workspace = true, optional = true }
 sefir-core.workspace = true
 sefir-macros.workspace = true
 sefir-openapi = { workspace = true, optional = true }
@@ -43,7 +46,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+base64 = "0.23.1"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+ed25519-dalek = { version = "3.0.0", features = ["alloc"] }
+http.workspace = true
 trybuild.workspace = true
 
 [[bench]]

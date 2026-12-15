@@ -60,8 +60,9 @@ registry). Publish in dependency order:
 1. `sefir-core`
 2. `sefir-macros`
 3. `sefir-security`
-4. `sefir-openapi`
-5. `sefir`
+4. `sefir-auth`
+5. `sefir-openapi`
+6. `sefir`
 
 For each crate before publishing:
 
@@ -73,6 +74,8 @@ cargo publish -p sefir-macros --dry-run --locked
 cargo publish -p sefir-macros --locked
 cargo publish -p sefir-security --dry-run --locked
 cargo publish -p sefir-security --locked
+cargo publish -p sefir-auth --dry-run --locked
+cargo publish -p sefir-auth --locked
 cargo publish -p sefir-openapi --dry-run --locked
 cargo publish -p sefir-openapi --locked
 cargo publish -p sefir --dry-run --locked

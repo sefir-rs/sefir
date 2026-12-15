@@ -54,7 +54,31 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
 - Per-route request body limits: `#[post("/upload", body_limit = 65536)]`
   overrides the global `Security::max_body_bytes` limit for that route (higher
   or lower), enforced by an Axum body-limit layer on the method router.
-- ADR-0005 (trusted proxy model) and ADR-0006 (SSRF-safe HTTP client).
+- New `sefir-auth` crate and `sefir` feature `auth` (enabled by default):
+  - `PasswordHasher`: Argon2id (OWASP-minimum parameters enforced), unique
+    salts, `verify_password`, `verify_or_dummy` for unknown-user timing
+    equalization, and `needs_rehash`.
+  - `JwtConfig`, `JwtIssuer`, `JwtIssuerConfig`, `JwtVerifier`, `TokenClaims`:
+    asymmetric-only algorithms (RS/PS/ES/EdDSA), pinned allowlist, required
+    `kid`/`typ`, `exp`/`nbf`/`iat`/`iss`/`aud`/`sub` validation with leeway,
+    rejection of embedded-key headers, atomic JWKS refresh and key rotation,
+    typed errors that never leak tokens.
+  - `SessionConfig`, `SessionManager`, `SessionStore`, `MemorySessionStore`,
+    `SessionRecord`, `IssuedSession`: opaque hashed session tokens, hardened
+    `__Host-` cookie defaults, sliding idle and absolute expiry, revocation,
+    and a per-session CSRF synchronizer token checked on unsafe methods.
+  - `ApiKeyManager`, `ApiKeyStore`, `MemoryApiKeyStore`, `ApiKeyRecord`,
+    `IssuedApiKey`: hashed `sfk_<id>_<secret>` keys with roles, scopes, optional
+    expiry, revocation, and redacted debug output.
+  - `AuthService`, `AuthUser`, `OptionalAuthUser`, `AuthContext`, `AuthMethod`,
+    `Rbac`, `CSRF_HEADER`: extractor-based authentication, bearer-over-cookie
+    precedence, role/scope/permission/ownership helpers, and CSRF enforcement
+    for session-authenticated unsafe methods.
+  - `App::auth(service)`, `TestRequest::bearer(...)`, and end-to-end tests for
+    login failure uniformity, sessions, CSRF, JWT, API keys, RBAC, ownership,
+    logout, and optional authentication.
+- ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client), and
+  ADR-0007 (authentication model).
 
 ### Changed
 

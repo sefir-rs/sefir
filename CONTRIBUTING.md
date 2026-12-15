@@ -30,6 +30,7 @@ cargo audit
 | Path | Purpose |
 |---|---|
 | `crates/sefir` | Facade crate: `App`, test client, prelude, re-exports |
+| `crates/sefir-auth` | Passwords, JWT/JWKS, sessions + CSRF, API keys, auth extractors, RBAC |
 | `crates/sefir-core` | Extractors, errors, validation, schemas, route metadata |
 | `crates/sefir-macros` | Route attribute macros, `Validate` and `Schema` derives |
 | `crates/sefir-openapi` | OpenAPI 3.1 document builder and docs page |

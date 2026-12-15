@@ -80,22 +80,43 @@ a phase ends when its gate is met, not when a calendar says so.
 **Gate:** HTTP-boundary, CORS/CSRF, limit, SSRF, and redaction attack suites
 pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
 
-## v0.3 — `sefir-auth`
+## v0.3 — `sefir-auth` (core landed, hardening in progress)
 
-- Argon2id password hashing calibrated at startup, constant-time verification,
-  user-enumeration resistance, login rate limiting.
-- JWT/JWKS with pinned algorithms, full claim validation, key rotation;
-  opaque sessions with secure `__Host-` cookies, refresh rotation reuse
-  detection, idle and absolute expiry.
-- API keys stored as hashes, scoped and rotatable.
-- OAuth2/OIDC authorization code + PKCE with state and nonce validation.
-- RBAC/ABAC policy extractors and audit-event hooks.
-- `examples/secure-api` combining ownership checks, CSRF, sessions, and rate
-  limiting.
+- [x] Argon2id password hashing (OWASP-minimum parameters enforced by
+      `PasswordHasher::new`, unique salts, embedded-param verification,
+      `verify_or_dummy` timing equalization for unknown users, `needs_rehash`).
+- [x] JWT/JWKS: asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithm
+      allowlist, required `kid`/`typ`, `exp`/`nbf`/`iat`/`iss`/`aud`/`sub`
+      validation with leeway, rejection of embedded-key headers, duplicate kid
+      and invalid key use, atomic JWKS refresh for rotation. `JwtIssuer` fills
+      claims, JTI, roles, scopes.
+- [x] Opaque sessions: hashed 32-byte tokens, `__Host-` secure cookie defaults
+      (insecure combinations rejected), sliding idle + absolute expiry,
+      revocation, constant-time per-session CSRF synchronizer token required
+      on unsafe methods; `X-CSRF-Token` checked inside the auth extractor.
+- [x] API keys: `sfk_<id>_<secret>` format, SHA-256 hash at rest, constant-time
+      verification, roles/scopes, optional expiry, revocation; raw keys
+      redacted in debug output.
+- [x] `AuthService`, `AuthUser`, `OptionalAuthUser` extractors; explicit
+      `Rbac`, `require_role`/`require_any_role`/`require_scope`/
+      `require_permission`/`require_subject`; bearer tokens authoritative over
+      cookies; end-to-end session/CSRF/JWT/API-key/RBAC/ownership tests.
+- [ ] Automatic Argon2 parameter calibration at startup (currently defaults
+      meet OWASP minimums and must be tuned manually).
+- [ ] Separate refresh-token rotation with reuse detection (sessions currently
+      use sliding idle + absolute expiry without refresh tokens).
+- [ ] OAuth2/OIDC authorization code + PKCE with state and nonce validation,
+      using `SafeHttpClient` for JWKS/token endpoints.
+- [ ] MFA/TOTP and recovery codes; audit-event hooks; account lockout /
+      credential-stuffing integration in the example; DB/Redis-backed stores.
+- [ ] `examples/secure-api` combining ownership checks, CSRF, sessions, rate
+      limiting, login throttling, and audit hooks.
 
-**Gate:** auth attack matrix (algorithm confusion, `alg:none`, forged `kid`,
-stale tokens, audience mismatch, session fixation, CSRF, IDOR, refresh reuse,
-credential stuffing) passes; mutation testing threshold on critical modules.
+**Gate:** full auth attack matrix (algorithm confusion, `alg:none`, forged
+`kid`, stale tokens, audience mismatch, session fixation, CSRF, IDOR, refresh
+reuse, credential stuffing) passes; mutation testing threshold on critical
+modules. Current tests already cover much of the JWT/CSRF/RBAC matrix; the
+unchecked items above remain prerequisites to closing this gate.
 
 ## v0.4 — Data and production operations
 

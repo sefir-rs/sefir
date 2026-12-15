@@ -119,6 +119,19 @@ impl App {
         self
     }
 
+    /// Registers an authentication service on the application state.
+    ///
+    /// Handlers then use `AuthUser` or `OptionalAuthUser` extractors. The
+    /// service aggregates the configured session manager, JWT verifier, and API
+    /// key manager. Available only with the `auth` feature (enabled by
+    /// default).
+    #[cfg(feature = "auth")]
+    #[must_use]
+    pub fn auth(mut self, auth: sefir_auth::AuthService) -> Self {
+        self.state.insert(auth);
+        self
+    }
+
     /// Registers one route returned by a route macro's hidden module.
     #[must_use]
     pub fn route(mut self, entry: RouteEntry) -> Self {

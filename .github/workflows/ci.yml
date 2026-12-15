@@ -26,7 +26,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Crate license files match the workspace root
         run: |
-          for crate in sefir sefir-core sefir-macros sefir-openapi sefir-security; do
+          for crate in sefir sefir-auth sefir-core sefir-macros sefir-openapi sefir-security; do
             cmp LICENSE-MIT "crates/$crate/LICENSE-MIT"
             cmp LICENSE-APACHE "crates/$crate/LICENSE-APACHE"
           done
@@ -46,6 +46,8 @@ jobs:
         run: cargo check -p sefir --features client --all-targets --locked
       - name: Test SSRF-safe client
         run: cargo test -p sefir-security --features client --lib --locked
+      - name: Auth-only feature test (no openapi/docs/client)
+        run: cargo test -p sefir --no-default-features --features auth --test auth --locked
 
   clippy:
     name: Clippy

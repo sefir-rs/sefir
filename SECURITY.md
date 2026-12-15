@@ -47,8 +47,8 @@ protect users; such changes are called out in the advisory and changelog.
 
 | Version | Supported |
 |---|---|
-| `0.2.x` (development, not yet published) | Current development line; best effort |
-| `0.1.x` (experimental) | Local bootstrap only; no public release yet |
+| `0.3.x` (development, not yet published) | Current development line; best effort |
+| `0.2.x` / `0.1.x` (experimental) | Local bootstrap only; no public release yet |
 | `< 0.1` | No |
 
 A formal support-window policy will be published with 1.0.
@@ -104,6 +104,35 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
 - **Production preflight:** `App::validate_production()` fails on an empty host
   allowlist, a disabled request timeout, or enabled interactive docs. This is
   an initial preflight, not a complete production audit.
+- **Passwords (`sefir-auth`):** Argon2id v0x13 via the RustCrypto `argon2`
+  crate; `PasswordHasher::new` rejects parameters below OWASP minimums (19 MiB,
+  2 iterations, at least one lane, 32-byte output). Unique salts, embedded-param
+  verification, `verify_or_dummy` for unknown-user timing equalization, and
+  `needs_rehash` for transparent upgrades.
+- **JWTs:** asymmetric algorithms only (RS/PS/ES/EdDSA); HMAC and `none` are
+  rejected. Header `alg` must be allowlisted and equal the matching JWKS key's
+  algorithm; a non-empty `kid` is required; embedded-key headers (`jwk`, `jku`,
+  `x5u`, `x5c`) are rejected. `exp`, `iss`, `aud`, `sub`, `iat` are required
+  with leeway; JWKS refresh is atomic and old keys remain until retired. Tests
+  cover algorithm confusion, tampering, expiry, wrong issuer/audience/typ/kid,
+  and rotation.
+- **Sessions and CSRF:** opaque 32-byte session and CSRF tokens; only their
+  SHA-256 hashes are stored. Production cookie defaults are
+  `__Host-sefir_session`, `Secure`, `HttpOnly`, `Path=/`, `SameSite=Lax`, no
+  `Domain`; insecure combinations are rejected. Idle (default 30 min) and
+  absolute (default 12 h) expiry are enforced; expired sessions are deleted.
+  Unsafe methods authenticated by a session require a matching `X-CSRF-Token`
+  header (per-session synchronizer token, constant-time hash comparison);
+  API-key and JWT authentication do not need CSRF. Logout and revocation are
+  tested.
+- **API keys:** `sfk_<hex id>_<secret>`; only the SHA-256 hash of the full key
+  is stored, comparison is constant time, and keys support roles, scopes,
+  optional expiry, and revocation. Raw keys are redacted from `Debug` output.
+- **Authorization:** `AuthUser` (401 when unauthenticated) with explicit
+  `require_role`, `require_any_role`, `require_scope`, `require_permission`
+  over an explicit `Rbac` map, and `require_subject` for ownership checks.
+  `OptionalAuthUser` still rejects presented-but-invalid credentials and CSRF
+  failures. Invalid bearer tokens never fall back to a session cookie.
 - **Input validation and errors:** JSON, query, and path extraction failures
   return `application/problem+json`; content-type and size failures map to
   `415` and `413`. Derived validation limits string/collection lengths and
@@ -125,10 +154,28 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
 These are not hypothetical; do not treat a current Sefir application as
 internet-facing hardened software:
 
-- No authentication or authorization enforcement. The `security = "bearer"`
-  route option only adds declarative metadata to OpenAPI.
-- No CSRF protection yet. No cookie-authenticated sessions exist in the
-  framework either; CSRF defenses will land with the auth/session work.
+- Authentication is available through `AuthUser`/`OptionalAuthUser` extractors;
+  the route-level `security = "bearer"` option still adds only declarative
+  OpenAPI metadata. Handlers that do not extract a principal are not
+  authenticated or authorized automatically.
+- The auth release does **not** yet include OAuth2/OIDC flows, separate refresh
+  tokens with rotation/reuse detection, MFA/TOTP, audit-event sinks, database
+  or Redis-backed stores, or a dedicated `examples/secure-api`. In-memory
+  session and API-key stores are lost on restart and are not shared across
+  processes.
+- CSRF protection uses a per-session synchronizer token returned once in the
+  session-creation response, not a double-submit cookie. Clients must keep it
+  out of persistent web storage where possible and send it in `X-CSRF-Token`
+  on unsafe methods. XSS can still act as the user, as with any browser
+  session. Only session authentication requires CSRF; API keys and JWTs do not.
+- Password hashing defaults meet OWASP minimums but are not automatically
+  calibrated to your hardware; tune parameters upward toward a 250–500 ms hash
+  time. Password policy, breached-password checks, account lockout beyond rate
+  limiting, and MFA are application responsibilities or future work.
+- The CSRF token check applies when a handler uses an auth extractor (including
+  `OptionalAuthUser`); routes that do not authenticate do not get CSRF checks.
+  Session cookie lookup is performed against the configured store per
+  authenticated request (sliding idle timeout causes a store write).
 - Trusted-proxy support covers `X-Forwarded-For` and single-value
   `X-Forwarded-Proto` only; RFC 7239 `Forwarded` and other `X-Forwarded-*`
   headers are not parsed. Handlers extracting `ConnectInfo<SocketAddr>` still

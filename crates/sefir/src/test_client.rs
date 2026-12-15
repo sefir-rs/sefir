@@ -155,6 +155,16 @@ impl TestRequest<'_> {
         self
     }
 
+    /// Adds an `Authorization: Bearer <token>` header.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the token is not a valid HTTP header value.
+    #[must_use]
+    pub fn bearer(self, token: &str) -> Self {
+        self.header("authorization", &format!("Bearer {token}"))
+    }
+
     /// Simulates the direct peer address of the client.
     ///
     /// The security middleware uses this for per-peer rate limiting. Without

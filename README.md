@@ -8,12 +8,15 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 
 > **Project status: pre-1.0, experimental.** The API is unstable and the
 > project has **not** been independently audited. The v0.2 HTTP security
-> baseline is partly in place: security headers, CORS, limits, timeouts, rate
+> baseline is partly in place (security headers, CORS, limits, timeouts, rate
 > limiting, panic catching, trusted-proxy handling, an optional SSRF-safe
-> outbound client, `Secret<T>`, and an initial production preflight. Still
-> missing: authentication/authorization, CSRF protection, per-route limits,
-> shared rate-limit storage, and a complete fail-closed production profile.
-> Do not expose a Sefir app directly to the public internet yet. See
+> outbound client, `Secret<T>`, and an initial production preflight), and the
+> v0.3 authentication core has landed: Argon2id passwords, asymmetric JWT/JWKS,
+> opaque sessions with CSRF protection, hashed API keys, and role/scope checks.
+> Still missing: OAuth2/OIDC flows, refresh-token rotation, MFA, audit sinks,
+> shared rate-limit/session stores, ZAP/fuzzing automation, and a complete
+> fail-closed production profile. Do not expose a Sefir app directly to the
+> public internet yet. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
 ## Why Sefir?
@@ -128,6 +131,7 @@ cargo run -p sefir-example-todo
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
 | Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs (right-to-left `X-Forwarded-For`, single-value `X-Forwarded-Proto`). Feature `client`: `SafeHttpClient` with SSRF protections |
 | Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, or enabled interactive docs (initial check, not a full audit) |
+| Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`; `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `AuthUser`/`OptionalAuthUser` extractors, `Rbac`, `require_role`/`require_scope`/`require_permission`/`require_subject` |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
 | Features | `openapi` (default), `docs` (default, requires `openapi`), and `client` (optional SSRF-safe outbound HTTP). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
@@ -137,8 +141,11 @@ cargo run -p sefir-example-todo
 ### Cargo features
 
 ```toml
-# Keep default features for automatic validation errors and OpenAPI docs.
+# Default features: openapi, docs, auth.
 sefir = "0.1"
+
+# Without auth (smaller dependency tree):
+sefir = { version = "0.1", default-features = false, features = ["openapi", "docs"] }
 
 # Or drop OpenAPI/docs generation entirely:
 sefir = { version = "0.1", default-features = false }
@@ -155,6 +162,53 @@ interactive docs page. The `client` feature adds `reqwest` + rustls and exposes
 `SafeHttpClient`, `SafeHttpError`, `SafeResponse`, and `is_public_ip` through
 the prelude and crate root.
 
+## Authentication quick tour
+
+```rust
+use std::time::Duration;
+use sefir::prelude::*;
+
+// Password hashing (Argon2id, OWASP-minimum parameters enforced).
+let hasher = PasswordHasher::default();
+let password_hash = hasher.hash_password("correct horse battery staple")?;
+let ok = hasher.verify_or_dummy("supplied", Some(&password_hash));
+
+// Sessions: secure __Host- cookie by default; use for_local_development() only locally.
+let sessions = SessionManager::in_memory(SessionConfig::default())?;
+let issued = sessions.create("user-1", vec!["member".to_owned()], vec![]).await?;
+let set_cookie = sessions.set_cookie_header(&issued.session_token)?;
+// Give issued.csrf_token to the client; require it in `X-CSRF-Token` on unsafe methods.
+
+// API keys: raw key is returned once, only a hash is stored.
+let api_keys = ApiKeyManager::in_memory();
+let issued_key = api_keys.issue("service-1", vec!["member".to_owned()], vec!["todos:read".to_owned()]).await?;
+
+// JWT: asymmetric only, pinned algorithms, JWKS with explicit kid/alg.
+let verifier = JwtVerifier::from_jwks(jwt_config, &jwks_json_from_your_idp)?;
+let auth = AuthService::new()
+    .with_sessions(sessions)
+    .with_api_keys(api_keys)
+    .with_jwt(verifier);
+
+let rbac = Rbac::new().grant("member", "todos:write");
+let app = App::new().state(rbac).auth(auth).routes(routes![/* handlers */]);
+
+#[post("/todos", tag = "todos")]
+async fn create_todo(user: AuthUser, State(rbac): State<Rbac>) -> ApiResult<Json<&'static str>> {
+    user.require_permission(&rbac, "todos:write")?;
+    // For resource updates: user.require_subject(resource.owner_id)?;
+    Ok(Json("created"))
+}
+```
+
+Credential precedence: `Authorization: Bearer ...` is authoritative (`sfk_...`
+values are API keys, everything else is verified as a JWT). Without that
+header, the session cookie is read. Invalid bearer tokens never fall back to a
+cookie. Session-authenticated unsafe methods require `X-CSRF-Token`; API keys
+and JWTs do not, because they are not ambient cookie credentials. See
+[ADR-0007](docs/adr/0007-authentication-model.md) for the full model and its
+current limits.
+
 Status codes from route attributes apply to handlers that return `200 OK`
 (the normal `Json<T>` case). Error responses and handlers that explicitly
 return another status (such as `204 No Content`) keep their own status.
@@ -163,15 +217,18 @@ return another status (such as `204 No Content`) keep their own status.
 
 These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 
-- Remaining v0.2 work: CSRF protection, Redis/shared rate-limit storage,
-  multipart/streaming upload limits, RFC 7239 `Forwarded` parsing, a client-IP
-  extension for handlers, ZAP/fuzz automation, and a more complete fail-closed
-  production profile (it currently checks only host allowlist, timeout, and
-  docs; auth secrets do not exist yet). Request decompression is not
-  implemented, so there is no compressed-body path yet.
-- `sefir-auth`: Argon2id passwords, JWT/JWKS, sessions, API keys, OAuth2/OIDC,
-  RBAC/ABAC, and audit events. `security = "bearer"` currently only documents
-  the requirement in OpenAPI; it does **not** enforce authentication.
+- Remaining v0.2 work: Redis/shared rate-limit storage, multipart/streaming
+  upload limits, RFC 7239 `Forwarded` parsing, a client-IP extension for
+  handlers, ZAP/fuzz automation, and a more complete fail-closed production
+  profile (it currently checks only host allowlist, timeout, and docs).
+  Request decompression is not implemented, so there is no compressed-body
+  path yet.
+- Remaining `sefir-auth` work (v0.3): OAuth2/OIDC authorization-code + PKCE
+  flow, separate refresh-token rotation with reuse detection, MFA/TOTP and
+  recovery codes, audit-event sinks, database/Redis-backed session and API-key
+  stores, a dedicated `examples/secure-api`, and the full auth attack matrix /
+  mutation-testing gate. Route-level `security = "bearer"` still only documents
+  OpenAPI metadata; enforcement comes from `AuthUser` extractors.
 - `sefir-data`: SQLx pools, transactions, migrations, pagination, idempotency
   and ETag helpers; Redis adapters.
 - `sefir-observe`: Prometheus/OpenTelemetry metrics and health endpoints.
@@ -250,6 +307,7 @@ Important properties of this first security slice:
 ```text
 crates/
   sefir/          facade: App, TestClient, prelude, re-exports
+  sefir-auth/     passwords, JWT/JWKS, sessions + CSRF, API keys, RBAC extractors
   sefir-core/     extractors, errors, validation, schemas, route metadata
   sefir-macros/   route attributes and Validate/Schema derives
   sefir-openapi/  OpenAPI 3.1 document builder and docs HTML

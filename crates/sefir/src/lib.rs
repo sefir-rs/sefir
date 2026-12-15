@@ -52,6 +52,14 @@ mod app;
 mod test_client;
 
 pub use app::{App, ProductionConfigError};
+#[cfg(feature = "auth")]
+pub use sefir_auth::{
+    API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, AuthContext, AuthError, AuthMethod,
+    AuthService, AuthUser, CSRF_HEADER, DecodingKey, EncodingKey, IssuedApiKey, IssuedSession,
+    JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, MemoryApiKeyStore,
+    MemorySessionStore, OptionalAuthUser, PasswordHasher, Rbac, SessionConfig, SessionManager,
+    SessionRecord, SessionStore, TokenClaims,
+};
 pub use sefir_core::{
     ApiError, ApiResult, FieldError, Json, Method, NoContent, PROBLEM_TYPE_BASE, Path,
     ProblemDetails, Query, Schema, Secret, SefirState, State, Validate, Validated,
@@ -65,6 +73,12 @@ pub use sefir_security::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_
 /// The items most applications import with `use sefir::prelude::*;`.
 pub mod prelude {
     pub use crate::{App, routes};
+    #[cfg(feature = "auth")]
+    pub use sefir_auth::{
+        ApiKeyManager, AuthService, AuthUser, CSRF_HEADER, EncodingKey, JwtAlgorithm, JwtConfig,
+        JwtIssuer, JwtIssuerConfig, JwtVerifier, MemoryApiKeyStore, MemorySessionStore,
+        OptionalAuthUser, PasswordHasher, Rbac, SessionConfig, SessionManager, SessionStore,
+    };
     pub use sefir_core::{
         ApiError, ApiResult, Json, NoContent, Path, Query, Schema, Secret, State, Validate,
         Validated,
