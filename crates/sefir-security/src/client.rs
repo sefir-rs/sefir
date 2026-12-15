@@ -29,6 +29,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use reqwest::Url;
 use reqwest::redirect::Policy;
 use serde::Serialize;
+use url::form_urlencoded;
 
 const DEFAULT_MAX_REDIRECTS: usize = 3;
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -420,6 +421,31 @@ impl SafeHttpClient {
             serde_json::to_vec(body).map_err(|error| SafeHttpError::Body(error.to_string()))?;
         self.send(Method::POST, url, Some((bytes, "application/json")))
             .await
+    }
+
+    /// Sends an `application/x-www-form-urlencoded` `POST` request and follows
+    /// validated redirects.
+    ///
+    /// Form fields are percent-encoded. This is intended for protocols such as
+    /// OAuth 2.0 token requests; all URL, DNS, redirect, size, and time checks
+    /// apply exactly as for [`SafeHttpClient::get`] and
+    /// [`SafeHttpClient::post_json`].
+    pub async fn post_form(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+    ) -> Result<SafeResponse, SafeHttpError> {
+        let mut serializer = form_urlencoded::Serializer::new(String::new());
+        for (key, value) in form {
+            serializer.append_pair(key, value);
+        }
+        let body = serializer.finish().into_bytes();
+        self.send(
+            Method::POST,
+            url,
+            Some((body, "application/x-www-form-urlencoded")),
+        )
+        .await
     }
 
     async fn send(

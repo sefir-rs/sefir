@@ -48,6 +48,10 @@ jobs:
         run: cargo test -p sefir-security --features client --lib --locked
       - name: Auth-only feature test (no openapi/docs/client)
         run: cargo test -p sefir --no-default-features --features auth --test auth --locked
+      - name: OIDC feature tests
+        run: |
+          cargo check -p sefir --features oidc --locked
+          cargo test -p sefir-auth --features oidc --lib --locked
 
   clippy:
     name: Clippy

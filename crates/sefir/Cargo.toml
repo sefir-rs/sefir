@@ -28,6 +28,8 @@ docs = ["openapi"]
 client = ["sefir-security/client"]
 # Authentication primitives and extractors (`AuthUser`, sessions, JWT, API keys).
 auth = ["dep:sefir-auth"]
+# OpenID Connect Authorization Code + PKCE client (enables `auth` and SafeHttpClient).
+oidc = ["auth", "sefir-auth/oidc"]
 
 [dependencies]
 axum.workspace = true

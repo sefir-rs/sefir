@@ -62,6 +62,11 @@ pub use sefir_auth::{
     PasswordHasher, Rbac, RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord,
     RefreshTokenStore, SessionConfig, SessionManager, SessionRecord, SessionStore, TokenClaims,
 };
+#[cfg(feature = "oidc")]
+pub use sefir_auth::{
+    Audience, IdTokenClaims, OidcAuthorization, OidcClient, OidcClientBuilder, OidcError,
+    OidcIdentity, OidcLoginTransaction, OidcProviderMetadata,
+};
 pub use sefir_core::{
     ApiError, ApiResult, FieldError, Json, Method, NoContent, PROBLEM_TYPE_BASE, Path,
     ProblemDetails, Query, Schema, Secret, SefirState, State, Validate, Validated,
@@ -83,6 +88,8 @@ pub mod prelude {
         MemorySessionStore, OptionalAuthUser, PasswordHasher, Rbac, RefreshConfig, RefreshRotation,
         RefreshTokenManager, RefreshTokenStore, SessionConfig, SessionManager, SessionStore,
     };
+    #[cfg(feature = "oidc")]
+    pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};
     pub use sefir_core::{
         ApiError, ApiResult, Json, NoContent, Path, Query, Schema, Secret, State, Validate,
         Validated,

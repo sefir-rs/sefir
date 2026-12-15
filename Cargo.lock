@@ -1803,12 +1803,14 @@ dependencies = [
  "http",
  "jsonwebtoken",
  "sefir-core",
+ "sefir-security",
  "serde",
  "serde_json",
  "sha2",
  "subtle",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -1889,6 +1891,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "url",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -422,6 +423,13 @@ impl JwtVerifier {
         &self.config
     }
 
+    pub(crate) fn contains_kid(&self, kid: &str) -> bool {
+        self.keys
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(kid)
+    }
+
     /// Returns the number of keys currently loaded.
     #[must_use]
     pub fn key_count(&self) -> usize {
@@ -438,6 +446,21 @@ impl JwtVerifier {
     /// Returns [`AuthError::Token`] for any malformed, forged, expired, or
     /// mismatched token. Callers should return a generic `401` to clients.
     pub fn verify(&self, token: &str) -> Result<TokenClaims, AuthError> {
+        let claims: TokenClaims = self.verify_typed(token)?;
+        if claims.sub.trim().is_empty() {
+            return Err(AuthError::Token("JWT subject is empty".to_owned()));
+        }
+        let now_secs = unix_secs(SystemTime::now());
+        if claims.iat > now_secs.saturating_add(self.config.leeway_secs) {
+            return Err(AuthError::Token("JWT was issued in the future".to_owned()));
+        }
+        Ok(claims)
+    }
+
+    /// Shared header, key, signature, issuer, audience, and time validation for
+    /// an arbitrary claims shape. Used by OIDC ID-token verification, whose
+    /// `aud` claim may be a string or an array.
+    pub(crate) fn verify_typed<T: DeserializeOwned>(&self, token: &str) -> Result<T, AuthError> {
         let header =
             decode_header(token).map_err(|_| AuthError::Token("invalid JWT header".to_owned()))?;
         if !self.config.allowed_algorithms.contains(&header.alg)
@@ -490,18 +513,9 @@ impl JwtVerifier {
         let audiences: Vec<&str> = self.config.audience.iter().map(String::as_str).collect();
         validation.set_audience(&audiences);
 
-        let claims = decode::<TokenClaims>(token, &key.key, &validation)
+        Ok(decode::<T>(token, &key.key, &validation)
             .map_err(|error| AuthError::Token(format!("invalid JWT: {error}")))?
-            .claims;
-
-        if claims.sub.trim().is_empty() {
-            return Err(AuthError::Token("JWT subject is empty".to_owned()));
-        }
-        let now_secs = unix_secs(SystemTime::now());
-        if claims.iat > now_secs.saturating_add(self.config.leeway_secs) {
-            return Err(AuthError::Token("JWT was issued in the future".to_owned()));
-        }
-        Ok(claims)
+            .claims)
     }
 }
 
@@ -521,62 +535,66 @@ fn parse_jwks(
 
     let mut keys = HashMap::new();
     for entry in entries {
-        let object = entry
-            .as_object()
-            .ok_or_else(|| AuthError::Config("JWKS key entry must be an object".to_owned()))?;
+        let Some(object) = entry.as_object() else {
+            continue;
+        };
+        // Keys explicitly marked for encryption or non-verify operations are
+        // simply not usable for signature verification and are ignored.
         if let Some(use_value) = object.get("use")
             && use_value.as_str() != Some("sig")
         {
-            return Err(AuthError::Config(
-                "JWKS signing key must have use = \"sig\"".to_owned(),
-            ));
+            continue;
         }
         if let Some(ops) = object.get("key_ops") {
             let permits_verify = ops
                 .as_array()
                 .is_some_and(|ops| ops.iter().any(|op| op.as_str() == Some("verify")));
             if !permits_verify {
-                return Err(AuthError::Config(
-                    "JWKS signing key key_ops must include \"verify\"".to_owned(),
-                ));
+                continue;
             }
         }
-        let kid = object
+        let Some(kid) = object
             .get("kid")
             .and_then(Value::as_str)
             .filter(|kid| !kid.is_empty())
-            .ok_or_else(|| AuthError::Config("JWKS key is missing a non-empty kid".to_owned()))?
-            .to_owned();
-        let alg_value = object
-            .get("alg")
-            .and_then(Value::as_str)
-            .ok_or_else(|| AuthError::Config(format!("JWKS key `{kid}` is missing alg")))?;
-        let algorithm: Algorithm = serde_json::from_value(Value::String(alg_value.to_owned()))
-            .map_err(|_| {
-                AuthError::Config(format!("JWKS key `{kid}` has unknown alg `{alg_value}`"))
-            })?;
+        else {
+            continue;
+        };
+        let Some(alg_value) = object.get("alg").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(algorithm) =
+            serde_json::from_value::<Algorithm>(Value::String(alg_value.to_owned()))
+        else {
+            continue;
+        };
         if !config.allowed_algorithms.contains(&algorithm) || !is_supported_asymmetric(algorithm) {
+            continue;
+        }
+        let Ok(jwk) = serde_json::from_value::<Jwk>(entry.clone()) else {
+            continue;
+        };
+        let Ok(decoding_key) = DecodingKey::from_jwk(&jwk) else {
+            continue;
+        };
+        if keys.contains_key(kid) {
             return Err(AuthError::Config(format!(
-                "JWKS key `{kid}` uses algorithm {algorithm:?}, which is not in allowed_algorithms"
+                "JWKS contains duplicate usable kid `{kid}`"
             )));
         }
-        if keys.contains_key(&kid) {
-            return Err(AuthError::Config(format!(
-                "JWKS contains duplicate kid `{kid}`"
-            )));
-        }
-        let jwk: Jwk = serde_json::from_value(entry.clone())
-            .map_err(|error| AuthError::Config(format!("JWKS key `{kid}` is invalid: {error}")))?;
-        let decoding_key = DecodingKey::from_jwk(&jwk).map_err(|error| {
-            AuthError::Config(format!("JWKS key `{kid}` could not be loaded: {error}"))
-        })?;
         keys.insert(
-            kid,
+            kid.to_owned(),
             VerifyKey {
                 key: decoding_key,
                 algorithm,
             },
         );
+    }
+    if keys.is_empty() {
+        return Err(AuthError::Config(
+            "JWKS contains no usable signing keys (kid, alg, asymmetric allowed algorithm, use=sig required)"
+                .to_owned(),
+        ));
     }
     Ok(keys)
 }

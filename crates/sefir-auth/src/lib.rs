@@ -10,6 +10,8 @@ mod audit;
 mod crypto;
 mod error;
 mod jwt;
+#[cfg(feature = "oidc")]
+pub mod oidc;
 mod password;
 mod rbac;
 mod refresh;
@@ -23,6 +25,11 @@ pub use audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, MemoryAuditSin
 pub use error::AuthError;
 pub use jsonwebtoken::{Algorithm as JwtAlgorithm, DecodingKey, EncodingKey};
 pub use jwt::{JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, TokenClaims};
+#[cfg(feature = "oidc")]
+pub use oidc::{
+    Audience, IdTokenClaims, OidcAuthorization, OidcClient, OidcClientBuilder, OidcError,
+    OidcIdentity, OidcLoginTransaction, OidcProviderMetadata,
+};
 pub use password::{MIN_ITERATIONS, MIN_MEMORY_KIB, MIN_OUTPUT_BYTES, PasswordHasher};
 pub use rbac::{AuthContext, AuthMethod, Rbac};
 pub use refresh::{

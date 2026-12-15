@@ -19,7 +19,7 @@ workspace = true
 default = []
 # SSRF-resistant outbound HTTP client. Adds reqwest + rustls and is not
 # enabled by default; the facade exposes it as `sefir` feature `client`.
-client = ["dep:futures-util", "dep:reqwest", "dep:serde", "dep:serde_json"]
+client = ["dep:futures-util", "dep:reqwest", "dep:serde", "dep:serde_json", "dep:url"]
 
 [dependencies]
 axum.workspace = true
@@ -32,6 +32,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio.workspace = true
 tracing.workspace = true
+url = { version = "2", optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

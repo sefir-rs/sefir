@@ -15,6 +15,12 @@ categories = ["web-programming::http-server"]
 [lints]
 workspace = true
 
+[features]
+default = []
+# OAuth2 / OpenID Connect Authorization Code + PKCE client. Adds the
+# SSRF-safe HTTP client for discovery, JWKS, and token requests.
+oidc = ["dep:sefir-security", "dep:url"]
+
 [dependencies]
 argon2 = "0.6.0"
 async-trait = "0.1.92"
@@ -25,12 +31,14 @@ getrandom = "0.4.4"
 http.workspace = true
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 sefir-core.workspace = true
+sefir-security = { workspace = true, optional = true, features = ["client"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.3"
 subtle = "2.6.1"
 tokio.workspace = true
 tracing.workspace = true
+url = { version = "2", optional = true }
 
 [dev-dependencies]
 ed25519-dalek = { version = "3.0.0", features = ["alloc", "pkcs8"] }

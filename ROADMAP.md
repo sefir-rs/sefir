@@ -112,8 +112,15 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
 - [x] `examples/secure-api`: login, session cookie, CSRF, refresh rotation +
       reuse detection, RBAC, ownership checks, admin-only audit log, security
       middleware, curl walkthrough, and end-to-end tests.
-- [ ] OAuth2/OIDC authorization code + PKCE with state and nonce validation,
-      using `SafeHttpClient` for JWKS/token endpoints.
+- [x] OpenID Connect Authorization Code + PKCE (S256) client behind optional
+      `oidc` feature: discovery, issuer match, `SafeHttpClient` for
+      discovery/JWKS/form-POST token endpoint, state/transaction expiry/nonce/
+      azp/at_hash validation, asymmetric ID-token verification with array
+      audience support, single JWKS-refresh retry on unknown `kid`, mock
+      provider tests. Application login/callback routes remain app code.
+- [ ] Live-provider OIDC interoperability tests (RSA/EC keys, discovery
+      failure matrix, provider error callbacks), provider refresh-token and
+      back-channel logout handling.
 - [ ] MFA/TOTP and recovery codes; account lockout / per-account login
       throttling in the example; DB/Redis-backed session, refresh, and API-key
       stores; durable production audit sink.

@@ -89,8 +89,17 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
 - `examples/secure-api`: in-memory demo API with login, sessions, CSRF,
   rotating refresh tokens + reuse detection, RBAC, ownership checks, audit log,
   rate limit, and end-to-end tests plus curl README.
-- ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client), and
-  ADR-0007 (authentication model).
+- OIDC Authorization Code + PKCE client (`sefir-auth` feature `oidc`, facade
+  feature `oidc`): `OidcClient`, `OidcClientBuilder`, `OidcAuthorization`,
+  `OidcLoginTransaction`, `OidcIdentity`, `OidcError`, `IdTokenClaims`,
+  `Audience`, `OidcProviderMetadata`. Discovery and issuer validation, PKCE
+  S256, `SafeHttpClient`-based JWKS/token requests, state/expiry/nonce/azp/
+  at_hash checks, array-audience ID tokens, JWKS-refresh retry on unknown kid,
+  and a local mock-provider test suite.
+- `SafeHttpClient::post_form` for `application/x-www-form-urlencoded` POST
+  requests with the same SSRF, redirect, size, and timeout protections.
+- ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client),
+  ADR-0007 (authentication model), and ADR-0008 (OIDC Authorization Code + PKCE).
 
 ### Changed
 

@@ -148,6 +148,18 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   assert serialized audit output never contains session, CSRF, refresh, or API
   key material. `MemoryAuditSink` is for tests/demos; production should provide
   a durable, tamper-resistant sink.
+- **OIDC Authorization Code + PKCE (optional `oidc` feature):** discovery,
+  JWKS, and token requests use `SafeHttpClient` (SSRF-controlled). The
+  configured issuer must exactly match the discovery document; endpoints must
+  be HTTPS unless the explicit test-only insecure flag is set; provider must
+  advertise PKCE `S256`. `begin_login` generates state, nonce, and a PKCE
+  verifier and returns a redacted transaction; `complete_login` checks state
+  in constant time and transaction expiry before token exchange, sends the PKCE
+  verifier and optional client secret via form POST, and verifies the ID Token
+  (asymmetric algorithm allowlist, matching kid, issuer, audience contains
+  client_id, exp/nbf/iat, nonce constant-time match, azp rules, non-empty sub,
+  at_hash for RS/PS/ES). Unknown `kid` triggers one atomic JWKS refresh retry.
+  Tokens/transaction Debug output is redacted. See ADR-0008.
 - **Secure API example:** `examples/secure-api` combines login, session cookie,
   CSRF enforcement, refresh rotation with reuse detection, RBAC, ownership
   checks, audit log access, and the security middleware; its end-to-end tests
@@ -179,9 +191,19 @@ internet-facing hardened software:
   the route-level `security = "bearer"` option still adds only declarative
   OpenAPI metadata. Handlers that do not extract a principal are not
   authenticated or authorized automatically.
-- The auth release does **not** yet include OAuth2/OIDC flows, MFA/TOTP, or
-  database/Redis-backed session, refresh, and API-key stores. In-memory stores
-  are lost on restart and are not shared across processes. Refresh-token reuse
+- OIDC support is an optional client library (`oidc` feature), not a ready-made
+  login/callback app: applications must handle provider `error` query
+  parameters, store the login transaction securely between redirect and
+  callback, delete it after use, and create their own app session after
+  `complete_login`. Provider refresh tokens and back-channel logout are not
+  handled. `at_hash` is not defined by OIDC Core for EdDSA and is therefore not
+  checked for EdDSA ID tokens. Mock-provider tests cover the flow; live-provider
+  interoperability (RSA/EC keys, unusual metadata, clock skew) and discovery
+  failure matrices are not yet exhaustively tested. `allow_insecure_http(true)`
+  and `SafeHttpClient::allow_private_networks(true)` are for local tests only.
+- The auth release does **not** yet include MFA/TOTP, or database/Redis-backed
+  session, refresh, and API-key stores. In-memory stores are lost on restart
+  and are not shared across processes. Refresh-token reuse
   revokes refresh tokens in the family, but does not retroactively revoke
   already-issued session cookies; keep session idle/absolute timeouts short
   enough for your risk profile. The audit sink is a hook only: no durable,
