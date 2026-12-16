@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::response::IntoResponse;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use sefir::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,16 @@ use uuid::Uuid;
 
 const DEMO_HOST: &str = "127.0.0.1:3000";
 const REFRESH_TTL_DAYS: u64 = 14;
+
+// The admin SPA is built from `admin/` (Vite + React + Tailwind + shadcn/ui
+// style components) and embedded in the example binary so `cargo run` works
+// without Node. Rebuild with `npm run build` inside `examples/secure-api/admin`.
+const ADMIN_INDEX_HTML: &str = include_str!("../admin/dist/index.html");
+const ADMIN_APP_JS: &[u8] = include_bytes!("../admin/dist/assets/app.js");
+const ADMIN_APP_CSS: &[u8] = include_bytes!("../admin/dist/assets/app.css");
+const ADMIN_ICON_SVG: &[u8] = include_bytes!("../admin/dist/assets/sefir-icon.svg");
+const ADMIN_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'";
+const ADMIN_ASSET_CACHE: &str = "public, max-age=31536000, immutable";
 
 #[derive(Clone)]
 struct UserRecord {
@@ -213,6 +224,83 @@ fn unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn admin_asset_response(
+    content_type: &'static str,
+    body: axum::body::Body,
+    cache_control: &'static str,
+) -> axum::response::Response {
+    let mut response = axum::response::Response::new(body);
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+fn admin_index_response() -> axum::response::Response {
+    let mut response = admin_asset_response(
+        "text/html; charset=utf-8",
+        axum::body::Body::from(ADMIN_INDEX_HTML),
+        "no-store",
+    );
+    response.headers_mut().insert(
+        "content-security-policy",
+        HeaderValue::from_static(ADMIN_CSP),
+    );
+    response
+}
+
+fn admin_static_response(
+    content_type: &'static str,
+    bytes: &'static [u8],
+) -> axum::response::Response {
+    admin_asset_response(
+        content_type,
+        axum::body::Body::from(axum::body::Bytes::from_static(bytes)),
+        ADMIN_ASSET_CACHE,
+    )
+}
+
+#[get("/admin", hidden)]
+async fn admin_index() -> axum::response::Response {
+    admin_index_response()
+}
+
+#[get("/admin/", hidden)]
+async fn admin_index_slash() -> axum::response::Response {
+    admin_index_response()
+}
+
+#[get("/admin/assets/app.js", hidden)]
+async fn admin_js() -> axum::response::Response {
+    admin_static_response("text/javascript; charset=utf-8", ADMIN_APP_JS)
+}
+
+#[get("/admin/assets/app.css", hidden)]
+async fn admin_css() -> axum::response::Response {
+    admin_static_response("text/css; charset=utf-8", ADMIN_APP_CSS)
+}
+
+#[get("/admin/assets/sefir-icon.svg", hidden)]
+async fn admin_icon() -> axum::response::Response {
+    admin_static_response("image/svg+xml", ADMIN_ICON_SVG)
+}
+
+#[get("/admin/{*path}", hidden)]
+async fn admin_spa_fallback(Path(path): Path<String>) -> axum::response::Response {
+    if path.starts_with("assets/") {
+        return ApiError::not_found("The requested admin asset does not exist.").into_response();
+    }
+    admin_index_response()
 }
 
 fn admin_api_key(record: ApiKeyRecord, now: u64) -> AdminApiKey {
@@ -1221,6 +1309,12 @@ pub fn app() -> App {
             admin_api_keys,
             admin_create_api_key,
             admin_revoke_api_key,
+            admin_index,
+            admin_index_slash,
+            admin_js,
+            admin_css,
+            admin_icon,
+            admin_spa_fallback,
         ])
         .openapi("Sefir Secure API Example", "0.4.0")
         .openapi_description(

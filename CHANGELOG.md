@@ -129,6 +129,32 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   detection (`assume_https(true)` or `trusted_proxies`); `trusted_proxies`
   alone is accepted as HTTPS detection. Tests cover each failure and the
   hardened/behind-proxy passing configurations.
+- Admin panel template embedded in `examples/secure-api` at `/admin`:
+  React 19 + Vite + Tailwind CSS v4 + shadcn-style components on Radix Dialog
+  with Lucide icons and the Sefir brand mark; login + MFA challenge screen,
+  overview with security posture, users, sessions, refresh-token families,
+  API keys (one-time raw key reveal + copy), and filterable audit log;
+  responsive light/dark layout, sessionStorage CSRF token handling, strict
+  self-only CSP on the app shell (non-modal Radix + custom overlay/inert/focus
+  loop so no inline styles are needed), immutable-cached embedded assets.
+- Admin APIs: `GET /admin/summary`, `GET /admin/users`, `GET /admin/sessions`,
+  `DELETE /admin/sessions/{id}`, `GET /admin/refresh-families`,
+  `POST /admin/refresh-families/{family_id}/revoke`, `GET /admin/audit`
+  filters (`action`, `outcome`, `subject`, `limit`), `GET /admin/api-keys`,
+  `POST /admin/api-keys`, `DELETE /admin/api-keys/{id}`; all admin-role-only
+  and backed by new snapshot `list` methods on the session, refresh, and API
+  key stores. `AuditEvent` gains optional public `target` and admin audit
+  actions; `RefreshTokenManager::revoke_family` also revokes linked sessions.
+- `secure-api` now registers `ApiKeyManager` with `AuthService` so issued API
+  keys authenticate; end-to-end test covers admin RBAC, MFA state, key
+  creation/use/revocation, session revocation, refresh-family revocation, and
+  audit filtering; static asset test verifies CSP/cache headers and fallbacks.
+- Sefir brand assets in `branding/`: hexagonal folded-ribbon "S" mark
+  (orange/amber ribbon with cyan-teal highlight on deep ink), 512/256/128/64/32
+  PNG exports for the `sefir-rs` GitHub organization, and a `sefir` /
+  `RUST WEB FRAMEWORK` lockup SVG/PNG for the README and social preview;
+  reused as the admin favicon/brand mark with matching orange/cyan theme
+  tokens and ink sidebar.
 - Session/refresh linkage: `RefreshTokenManager::with_sessions`,
   `issue_with_session[_at]`, `rotate_with_session[_at]`,
   `LinkedRefreshRotation`, `IssuedSessionTokens`, `session_id` on
@@ -139,8 +165,9 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   tests verify pre-rotation cookies die and reuse kills the active session.
 - ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client),
   ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
-  ADR-0009 (MFA helpers and per-account login throttling), and ADR-0010
-  (Argon2id parameter calibration).
+  ADR-0009 (MFA helpers and per-account login throttling), ADR-0010
+  (Argon2id parameter calibration), and ADR-0011 (embedded admin panel
+  template).
 
 ### Changed
 

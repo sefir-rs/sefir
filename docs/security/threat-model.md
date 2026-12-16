@@ -1,6 +1,6 @@
 # Sefir Threat Model (v0.3 development)
 
-- **Version:** 1.8 (v0.3 auth core, refresh rotation + linked-session revocation, audit hooks, OIDC PKCE client, MFA helpers + challenge manager + `secure-api` ceremony, per-account login limiter, Argon2 calibration, expanded production preflight)
+- **Version:** 1.9 (v0.3 auth core, refresh rotation + linked-session revocation, audit hooks, OIDC PKCE client, MFA helpers + challenge manager + `secure-api` ceremony, per-account login limiter, Argon2 calibration, expanded production preflight, embedded admin panel template + admin APIs)
 - **Last updated:** 2026-12-16
 - **Owner:** Sefir maintainers
 - **Review trigger:** every release, and any change to extractors, validation,
@@ -152,9 +152,14 @@ exists but gaps remain), **Planned** (not present; scheduled).
   independently of `RefreshTokenManager` are not tracked; custom stores must
   implement `family_session_ids`/`delete_by_id` for linked revocation.
   `examples/secure-api` is in-memory and uses non-`Secure` local-development
-  cookies and demo passwords. Argon2 calibration measures the machine it runs
-  on and returns best-effort bounded parameters; it is not a substitute for
-  tuning and re-checking on the production CPU class. Audit events are emitted through a pluggable sink
+  cookies and demo passwords. The embedded `/admin` panel is a demo/reference
+  template: fixed demo accounts, no recent-reauth gate for admin key
+  creation/revocation, no pagination/user CRUD, CSRF token kept in
+  `sessionStorage` (readable by XSS; strict self-only CSP and React escaping
+  reduce risk, and the token alone cannot authenticate without the HttpOnly
+  session cookie). Argon2 calibration measures the machine it runs on and
+  returns best-effort bounded parameters; it is not a substitute for tuning and
+  re-checking on the production CPU class. Audit events are emitted through a pluggable sink
   only; no durable/tamper-evident sink ships. Cookie CSRF uses a per-session
   synchronizer token returned in the login response body; it must be kept away
   from persistent storage where possible and is enforced only when an auth
@@ -224,6 +229,7 @@ exists but gaps remain), **Planned** (not present; scheduled).
 | SSRF client | `sefir-security` tests `blocks_private_special_and_metadata_addresses`, `allows_public_unicast_addresses`, `rejects_bad_urls_schemes_ports_hosts_and_local_targets_without_network`, `follows_validated_redirects_and_rewrites_post_on_303` | Live DNS rebinding simulation with a controllable resolver; webhook signature helper tests; periodic IP-range review |
 | Secrets | `sefir-core` `secret::tests` for redaction, serialization, deserialization, and expose round-trip | Constant-time comparison helper for auth; config dump tests once config loading exists |
 | Production preflight | `crates/sefir/tests/security.rs::production_preflight_requires_hardened_security_and_no_docs`: default-app four issues, hardened pass, trusted-proxy pass, timeout/rate-limit/CSP/nosniff/HSTS/zero-HSTS/HTTPS-detection/docs failures | Auth/config-secret and debug-setting checks once those config layers exist; test against `examples/production` |
+| Admin panel template | `examples/secure-api` API tests: admin-role-only summary/users/sessions/refresh-families/API-keys/audit, member `403` and anonymous `401`, one-time raw key + hash-free lists, key auth on `/todos`, session/family revocation effects, audit filters/targets, secret-free audit output, embedded asset CSP/no-store/immutable/404 behavior; admin smoke script (`npm run smoke`) covers browser dialog/filter/theme/mobile/logout flows | Real persistence/user CRUD, recent-reauth gate for admin mutations, UI localization, automated CI browser run, CSP report-only monitoring and XSS review with a pentest |
 | Security headers / HSTS | `crates/sefir-security/src/lib.rs::tests::default_security_headers_are_added`, `hsts_is_only_emitted_for_https_requests` | Header audit against OWASP Secure Headers Project and a browser-facing example |
 | CORS | `crates/sefir-security/src/lib.rs::tests::cors_preflight_and_actual_requests_follow_the_allowlist`, `cors_wildcard_omits_credentials_and_echoes_star`; `crates/sefir/tests/security.rs::cors_preflight_and_actual_requests_work_through_app` | ZAP/browser preflight tests against `examples/secure-api` |
 | Passwords | `sefir-auth` `password::tests`: unique salts, correct/wrong verification, dummy verification, malformed hash handling, weak-parameter rejection, `needs_rehash` | Timing-distribution tests on target hardware; login throttling example; breached-password hook |

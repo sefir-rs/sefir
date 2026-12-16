@@ -199,6 +199,18 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   `examples/secure-api` `/auth/login` with `429 login_throttled` and audit
   events; tests cover lockout, expiry, isolation, normalization, and unknown
   usernames.
+- **Admin panel template (`examples/secure-api` `/admin`):** embedded React +
+  Vite bundle served with a strict self-only CSP (`script-src 'self'`,
+  `frame-ancestors 'none'`, no `unsafe-inline`), `no-store` HTML, immutable
+  hashed assets, `nosniff`, and Problem Details `404` for missing assets. All
+  admin APIs require `AuthUser::require_role("admin")`; list responses omit
+  token/key/CSRF hashes; raw API keys are returned once at creation; admin
+  mutations emit `session_revoked`, `refresh_family_revoked`,
+  `api_key_created`, and `api_key_revoked` audit events with public target ids.
+  The frontend keeps the session in the `HttpOnly` cookie, sends
+  `X-CSRF-Token`, stores the CSRF token only in memory/`sessionStorage`, and
+  discards the refresh token. Browser smoke script covers the dialog/audit/
+  theme/mobile/logout flows.
 - **Secure API example:** `examples/secure-api` combines login, session cookie,
   CSRF enforcement, refresh rotation with reuse detection, RBAC, ownership
   checks, audit log access, and the security middleware; its end-to-end tests
@@ -256,6 +268,13 @@ internet-facing hardened software:
   attacker can lock a known account for the lockout window (account-lockout
   denial of service); tune window/lockout or add risk-based challenges as
   needed. Multi-instance deployments need shared counters.
+- The admin panel is a demo/reference template: accounts and stores are
+  in-memory, demo passwords are public, there is no recent-reauth gate for
+  issuing API keys or revoking sessions, there is no user CRUD/pagination, and
+  the UI copy is English. `sessionStorage` is readable by XSS just like any
+  SPA CSRF token; the strict CSP and React escaping reduce that risk, and the
+  token alone cannot authenticate without the `HttpOnly` session cookie. Do
+  not deploy the demo panel as a production admin console.
 - The auth release does **not** yet include database/Redis-backed session,
   refresh, and API-key stores. In-memory stores are lost on restart
   and are not shared across processes. Session revocation on refresh reuse and

@@ -21,7 +21,16 @@ authorization pieces together:
   user's todo, so existence is not disclosed)
 - Auth audit events (`login_succeeded`, `authentication_succeeded`,
   `csrf_failed`, `refresh_reuse_detected`, `mfa_enrolled`, `mfa_verified`,
-  `mfa_failed`, ...), readable by admins
+  `mfa_failed`, `session_revoked`, `refresh_family_revoked`, `api_key_created`,
+  `api_key_revoked`, ...), filterable by admins
+- Admin APIs protected by `require_role("admin")`: summary counts, users with
+  MFA state, sessions (list/revoke), refresh-token families (list/revoke),
+  API keys (list/create with one-time raw key/revoke), and audit filtering;
+  issued API keys authenticate on `/todos`
+- **Admin panel template** at `/admin` (React 19 + Vite + Tailwind v4 +
+  shadcn-style Radix/Lucide components), embedded in the binary with strict
+  self-only CSP and light/dark responsive UI; see
+  [`admin/README.md`](admin/README.md)
 - Security middleware: host allowlist, security headers, request IDs, body
   limits, timeout, global rate limit, panic catching
 - OpenAPI document and Scalar docs page
@@ -35,7 +44,9 @@ authorization pieces together:
 cargo run -p sefir-example-secure-api
 ```
 
-Open <http://127.0.0.1:3000/docs>. Demo accounts:
+Open <http://127.0.0.1:3000/admin> for the admin panel (sign in as `admin` /
+`admin-demo-password`), <http://127.0.0.1:3000/docs> for the API docs, or
+<http://127.0.0.1:3000/openapi.json> for the schema. Demo accounts:
 
 | Username | Password | Roles |
 |---|---|---|

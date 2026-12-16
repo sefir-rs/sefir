@@ -911,6 +911,89 @@ async fn admin_panel_apis_manage_users_sessions_refresh_families_keys_and_audit(
 }
 
 #[tokio::test]
+async fn admin_spa_is_served_with_embedded_assets_and_hardened_headers() {
+    let client = client();
+
+    // Hash-based SPA routes live under `/admin#/...`; unknown non-API paths
+    // still receive the app shell, while admin API routes stay protected.
+    for path in ["/admin", "/admin/", "/admin/unknown-deep-link"] {
+        let response = client.get(path).header("host", HOST).send().await;
+        assert_eq!(response.status(), 200, "GET {path}");
+        assert_eq!(
+            response.header("content-type"),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+        let csp = response
+            .header("content-security-policy")
+            .expect("admin CSP header");
+        assert!(csp.contains("default-src 'self'"), "{csp}");
+        assert!(csp.contains("script-src 'self';"), "{csp}");
+        assert!(csp.contains("style-src 'self';"), "{csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        assert!(!csp.contains("unsafe-inline"), "{csp}");
+        assert!(!csp.contains("unsafe-eval"), "{csp}");
+        let body = response.text();
+        assert!(body.contains("<div id=\"root\"></div>"));
+        assert!(body.contains("/admin/assets/app.js"));
+        assert!(body.contains("/admin/assets/app.css"));
+    }
+
+    let js = client
+        .get("/admin/assets/app.js")
+        .header("host", HOST)
+        .send()
+        .await;
+    assert_eq!(js.status(), 200);
+    assert_eq!(
+        js.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(
+        js.header("cache-control")
+            .expect("cache header")
+            .contains("immutable")
+    );
+    assert!(js.bytes().len() > 10_000);
+    assert!(js.text().contains("Sefir"));
+
+    let css = client
+        .get("/admin/assets/app.css")
+        .header("host", HOST)
+        .send()
+        .await;
+    assert_eq!(css.status(), 200);
+    assert_eq!(css.header("content-type"), Some("text/css; charset=utf-8"));
+    assert!(css.bytes().len() > 1_000);
+
+    let icon = client
+        .get("/admin/assets/sefir-icon.svg")
+        .header("host", HOST)
+        .send()
+        .await;
+    assert_eq!(icon.status(), 200);
+    assert_eq!(icon.header("content-type"), Some("image/svg+xml"));
+    assert!(icon.text().contains("<svg"));
+
+    let missing_asset = client
+        .get("/admin/assets/missing.js")
+        .header("host", HOST)
+        .send()
+        .await;
+    assert_problem(&missing_asset, 404, "not_found");
+
+    // Admin API names still resolve to their protected handlers rather than
+    // the SPA fallback.
+    let sessions_api = client
+        .get("/admin/sessions")
+        .header("host", HOST)
+        .send()
+        .await;
+    assert_problem(&sessions_api, 401, "unauthorized");
+}
+
+#[tokio::test]
 async fn logout_requires_csrf_and_invalidates_the_session_cookie() {
     let client = client();
     let alice = login(&client, "alice", "alice-demo-password").await;

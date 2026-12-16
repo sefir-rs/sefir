@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="branding/sefir-logo.png" alt="Sefir — Rust Web Framework" width="640" />
+</p>
+
 # Sefir
 
 **Secure-by-default, FastAPI-style APIs in Rust.**
@@ -16,10 +20,11 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 > rotating refresh tokens with reuse detection, audit event sinks, an optional
 > OIDC Authorization Code + PKCE client, TOTP/recovery-code helpers, per-account
 > login lockout, and a `examples/secure-api` walkthrough (including the full
-> password → MFA challenge → TOTP/recovery → session flow). Still missing: a
-> built-in framework MFA login endpoint, durable/Redis stores, ZAP/fuzzing
-> automation, and a complete fail-closed production profile. Do not expose a
-> Sefir app directly to the public internet yet. See
+> password → MFA challenge → TOTP/recovery → session flow and an embedded
+> React/shadcn-style admin panel template at `/admin` with typed admin APIs).
+> Still missing: a built-in framework MFA login endpoint, durable/Redis stores,
+> ZAP/fuzzing automation, and a complete fail-closed production profile. Do not
+> expose a Sefir app directly to the public internet yet. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
 ## Why Sefir?
@@ -138,7 +143,7 @@ cargo run -p sefir-example-todo
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
 | Features | `openapi` (default), `docs` (default, requires `openapi`), and `client` (optional SSRF-safe outbound HTTP). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
-| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), plus `examples/secure-api` (login with per-account lockout, sessions, CSRF, refresh rotation + reuse detection, RBAC, ownership, audit log, rate limiting) with end-to-end tests and a curl walkthrough |
+| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), plus `examples/secure-api` (login with per-account lockout, MFA ceremony, sessions, CSRF, refresh rotation + linked-session revocation, admin APIs/API keys, RBAC, ownership, audit log, rate limiting, and an embedded Vite/React/Tailwind/shadcn-style admin panel template at `/admin`) with end-to-end tests, browser smoke script, and curl walkthrough |
 | Hardening groundwork | Fuzz target sources in `fuzz/`, Criterion in-memory baseline in `docs/benchmarks/v0.1-in-memory.md`, release checklist in `docs/release-checklist.md` |
 
 ### Cargo features
@@ -334,7 +339,9 @@ crates/
 examples/
   hello/          minimal validated endpoint
   todo/           in-memory CRUD with end-to-end tests
-  secure-api/     login, sessions, CSRF, refresh rotation, RBAC, ownership, audit
+  secure-api/     login, MFA, sessions, CSRF, refresh rotation, RBAC, ownership,
+                  audit, admin APIs, and the embedded admin UI (`admin/`)
+branding/         Sefir icon (SVG master + PNG avatar sizes)
 docs/
   adr/            architecture and policy decisions
   security/       threat model and security notes

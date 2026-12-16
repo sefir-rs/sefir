@@ -1852,6 +1852,7 @@ dependencies = [
 name = "sefir-example-secure-api"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "http",
  "sefir",
  "serde",

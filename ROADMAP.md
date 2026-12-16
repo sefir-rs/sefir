@@ -134,6 +134,15 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
 - [x] Per-account login throttling/lockout (`LoginLimiter`, hashed keys,
       bounded table, fail-closed capacity), integrated into `secure-api` login
       with `429 login_throttled` and audit events.
+- [x] Admin panel template: embedded React 19 + Vite + Tailwind v4 +
+      shadcn-style (Radix/Lucide) console at `/admin` with login/MFA steps,
+      overview, users, sessions, refresh families, API keys, and filterable
+      audit log; light/dark responsive layout, strict self-only CSP, hash
+      routes, browser smoke script, and backend admin APIs with RBAC,
+      one-time raw keys, and audited admin actions.
+- [ ] Production admin hardening: real user/store persistence, recent-reauth
+      requirement for sensitive admin actions, pagination/user management,
+      server-side session listing for DB stores, and UI localization.
 - [x] MFA login ceremony in `examples/secure-api`: authenticated TOTP
       enrollment (secret, `otpauth://` URL, recovery codes returned once),
       password step issues a single-use hashed challenge with no session
