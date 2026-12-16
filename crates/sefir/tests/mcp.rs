@@ -1,6 +1,5 @@
-#![cfg(feature = "mcp")]
-
 //! Integration tests for the read-only MCP endpoint.
+#![cfg(feature = "mcp")]
 
 use sefir::prelude::*;
 use sefir::test::{TestClient, TestResponse};

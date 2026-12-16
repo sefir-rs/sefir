@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::response::{IntoResponse, Response};
-#[cfg(feature = "openapi")]
+#[cfg(any(feature = "openapi", feature = "observe"))]
 use axum::routing::get;
 #[cfg(feature = "openapi")]
 use sefir_core::RouteSpec;
@@ -68,6 +68,10 @@ pub struct App {
     docs_path: Option<String>,
     #[cfg(feature = "mcp")]
     mcp: Option<crate::mcp::McpConfig>,
+    #[cfg(feature = "observe")]
+    observe: Option<sefir_observe::ObserveConfig>,
+    #[cfg(feature = "data")]
+    idempotency: Option<sefir_data::Idempotency>,
 }
 
 impl Default for App {
@@ -94,6 +98,10 @@ impl App {
             docs_path: None,
             #[cfg(feature = "mcp")]
             mcp: None,
+            #[cfg(feature = "observe")]
+            observe: None,
+            #[cfg(feature = "data")]
+            idempotency: None,
         }
     }
 
@@ -215,6 +223,34 @@ impl App {
         self
     }
 
+    /// Enables observability endpoints: Prometheus metrics, liveness, and
+    /// readiness checks.
+    ///
+    /// Defaults mount `GET /metrics`, `GET /healthz`, and `GET /readyz`, and
+    /// wrap the application with request-count, in-flight, and latency
+    /// metrics. Paths and checks are configurable through
+    /// [`sefir_observe::ObserveConfig`]. Available only with the `observe`
+    /// feature.
+    #[cfg(feature = "observe")]
+    #[must_use]
+    pub fn observe(mut self, config: sefir_observe::ObserveConfig) -> Self {
+        self.observe = Some(config);
+        self
+    }
+
+    /// Enables idempotency-key replay protection for unsafe methods.
+    ///
+    /// Requests carrying the configured header (default `Idempotency-Key`)
+    /// on `POST`, `PUT`, `PATCH`, or `DELETE` are fingerprinted and their
+    /// non-5xx responses are replayed for repeats within the TTL. Available
+    /// only with the `data` feature.
+    #[cfg(feature = "data")]
+    #[must_use]
+    pub fn idempotency(mut self, idempotency: sefir_data::Idempotency) -> Self {
+        self.idempotency = Some(idempotency);
+        self
+    }
+
     /// Returns configuration problems that make this app unsuitable for an
     /// internet-facing production deployment.
     ///
@@ -225,6 +261,10 @@ impl App {
     pub fn production_issues(&self) -> Vec<&'static str> {
         #[allow(unused_mut)]
         let mut issues = self.security.production_issues();
+        #[cfg(feature = "auth")]
+        if let Some(auth) = self.state.get::<sefir_auth::AuthService>() {
+            issues.extend(auth.production_issues());
+        }
         #[cfg(feature = "docs")]
         if self.docs_path.is_some() {
             issues.push(
@@ -332,6 +372,31 @@ impl App {
             router = crate::mcp::attach(router, config, routes, document);
         }
 
+        #[cfg(feature = "observe")]
+        let observe_metrics = if let Some(config) = self.observe.take() {
+            let metrics = sefir_observe::Metrics::new();
+            if let Some(path) = config.metrics_path.clone() {
+                let metrics = metrics.clone();
+                router = router.route(
+                    &path,
+                    get(move || {
+                        let metrics = metrics.clone();
+                        async move { sefir_observe::prometheus_response(&metrics) }
+                    }),
+                );
+            }
+            if let Some(path) = config.liveness_path.clone() {
+                router = router.route(&path, get(sefir_observe::liveness));
+            }
+            if let Some(path) = config.readiness_path.clone() {
+                self.state.insert(config.health.clone());
+                router = router.route(&path, get(sefir_observe::readiness));
+            }
+            Some(metrics)
+        } else {
+            None
+        };
+
         let router = router
             .fallback(not_found_fallback)
             .method_not_allowed_fallback(method_not_allowed_fallback);
@@ -354,7 +419,24 @@ impl App {
             .layer(CatchPanicLayer::custom(handle_panic))
             .layer(DefaultBodyLimit::max(body_limit));
 
-        router.layer(layers).with_state(self.state)
+        let router = router.layer(layers);
+        #[cfg(feature = "data")]
+        let router = match self.idempotency.take() {
+            Some(idempotency) => router.layer(axum::middleware::from_fn_with_state(
+                idempotency,
+                sefir_data::idempotency_middleware,
+            )),
+            None => router,
+        };
+        #[cfg(feature = "observe")]
+        let router = match observe_metrics {
+            Some(metrics) => router.layer(axum::middleware::from_fn_with_state(
+                metrics,
+                sefir_observe::middleware,
+            )),
+            None => router,
+        };
+        router.with_state(self.state)
     }
 
     /// Binds `addr` and serves the application until a shutdown signal arrives.

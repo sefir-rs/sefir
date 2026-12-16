@@ -18,6 +18,21 @@ async fn echo(Json(input): Json<Value>) -> Json<Value> {
     Json(json!({ "received": input }))
 }
 
+#[get("/whoami")]
+async fn whoami(ClientIp(ip): ClientIp) -> Json<String> {
+    Json(ip.to_string())
+}
+
+#[get("/whoami-optional")]
+async fn whoami_optional(client: Option<ClientIp>) -> Json<Option<String>> {
+    Json(client.map(|client| client.ip().to_string()))
+}
+
+#[get("/ip")]
+async fn handler_ip(ClientIp(ip): ClientIp) -> Json<String> {
+    Json(ip.to_string())
+}
+
 #[get("/panic")]
 async fn panics() -> Json<&'static str> {
     panic!("super-secret panic payload postgres://admin:secret@db.internal/prod");
@@ -34,7 +49,15 @@ async fn large_limit(Json(input): Json<Value>) -> Json<Value> {
 }
 
 fn base_app() -> App {
-    App::new().routes(routes![ping, echo, panics, small_limit, large_limit])
+    App::new().routes(routes![
+        ping,
+        echo,
+        panics,
+        small_limit,
+        large_limit,
+        whoami,
+        whoami_optional
+    ])
 }
 
 fn peer(last: u8) -> SocketAddr {
@@ -367,7 +390,7 @@ fn production_preflight_requires_hardened_security_and_no_docs() {
     assert_eq!(issues.len(), 1);
     assert!(issues[0].contains("HTTPS detection"));
 
-    #[cfg(feature = "openapi")]
+    #[cfg(all(feature = "openapi", feature = "docs"))]
     {
         let with_docs = base_app()
             .security(production_security())
@@ -399,4 +422,98 @@ async fn body_limit_from_security_config_is_enforced() {
     );
     assert_eq!(large.json::<Value>()["code"], "payload_too_large");
     assert_eq!(large.header("x-content-type-options"), Some("nosniff"));
+}
+
+#[tokio::test]
+async fn client_ip_extractor_uses_forwarded_header_only_from_trusted_proxies() {
+    let proxy = SocketAddr::from(([10, 0, 0, 5], 40000));
+    let direct = TestClient::new(App::new().routes(routes![handler_ip, whoami_optional]));
+
+    let untrusted = direct
+        .get("/ip")
+        .peer_addr(peer(9))
+        .header("forwarded", "for=198.51.100.10;proto=https")
+        .header("x-forwarded-for", "198.51.100.11")
+        .send()
+        .await;
+    assert_eq!(untrusted.status(), 200);
+    assert_eq!(untrusted.json::<String>(), "203.0.113.9");
+
+    let trusted = TestClient::new(
+        App::new()
+            .security(Security::new().trusted_proxies(["10.0.0.0/8"]))
+            .routes(routes![handler_ip]),
+    );
+    let via_forwarded = trusted
+        .get("/ip")
+        .peer_addr(proxy)
+        .header(
+            "forwarded",
+            "for=1.2.3.4, for=\"[2001:db8::5]:4711\";proto=https, for=10.0.0.4;proto=https",
+        )
+        .send()
+        .await;
+    assert_eq!(via_forwarded.status(), 200);
+    assert_eq!(via_forwarded.json::<String>(), "2001:db8::5");
+
+    let malformed = trusted
+        .get("/ip")
+        .peer_addr(proxy)
+        .header("forwarded", "for=not-an-ip")
+        .send()
+        .await;
+    assert_eq!(malformed.json::<String>(), "10.0.0.5");
+
+    let optional_without_peer = direct.get("/whoami-optional").send().await;
+    assert_eq!(optional_without_peer.status(), 200);
+    assert_eq!(optional_without_peer.json::<Option<String>>(), None);
+
+    let with_peer = direct
+        .get("/whoami-optional")
+        .peer_addr(peer(7))
+        .send()
+        .await;
+    assert_eq!(
+        with_peer.json::<Option<String>>(),
+        Some("203.0.113.7".to_owned())
+    );
+}
+
+#[cfg(feature = "auth")]
+#[test]
+fn production_preflight_reports_insecure_auth_configuration() {
+    use sefir::MemoryAuditSink;
+    use std::sync::Arc;
+
+    let insecure = AuthService::new().with_sessions(
+        SessionManager::in_memory(SessionConfig::for_local_development()).expect("session config"),
+    );
+    let app = base_app().security(production_security()).auth(insecure);
+    let issues = app.production_issues();
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("not marked Secure")),
+        "{issues:?}"
+    );
+    assert!(
+        issues.iter().any(|issue| issue.contains("__Host-")),
+        "{issues:?}"
+    );
+    assert!(
+        issues.iter().any(|issue| issue.contains("audit sink")),
+        "{issues:?}"
+    );
+    assert!(app.validate_production().is_err());
+
+    let hardened = AuthService::new()
+        .with_sessions(SessionManager::in_memory(SessionConfig::default()).expect("session config"))
+        .with_audit_sink(Arc::new(MemoryAuditSink::new()));
+    let app = base_app().security(production_security()).auth(hardened);
+    assert!(
+        app.production_issues().is_empty(),
+        "{:?}",
+        app.production_issues()
+    );
+    assert!(app.validate_production().is_ok());
 }

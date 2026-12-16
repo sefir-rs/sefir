@@ -1,0 +1,46 @@
+# Data layer
+
+Enable the `data` feature and register a `Database` (SQLx `AnyPool`; PostgreSQL is the current driver feature):
+
+```rust,no_run
+use sefir::prelude::*;
+
+# async fn build() -> Result<(), Box<dyn std::error::Error>> {
+let db = Database::connect("postgres://localhost/app").await?;
+db.migrate("migrations").await?;
+let app = App::new()
+    .state(db)
+    .idempotency(Idempotency::in_memory(IdempotencyConfig::default()));
+# let _ = app;
+# Ok(())
+# }
+```
+
+## Transactions
+
+Extract `Tx` in a handler. Queries execute through `&mut *tx`; call
+`tx.commit().await?` before returning success. Dropping without commit rolls
+back, so error paths never leak partial writes.
+
+## Cursor pagination
+
+Use `Query<PageQuery>` with `limit` and `cursor`. `PageQuery::resolve_limit()`
+enforces `1..=100`; `Cursor::encode`/`Cursor::decode` produce opaque URL-safe
+base64 JSON cursors; `Page<T> { items, next_cursor }` is the standard response
+shape.
+
+## Idempotency keys
+
+Unsafe requests (`POST`, `PUT`, `PATCH`, `DELETE`) with an `Idempotency-Key`
+header are fingerprinted (method, path/query, credentials, body) and their
+non-5xx responses are replayed for repeats within the TTL. Reusing a key with a
+different request returns `409 idempotency_conflict`. Implement
+`IdempotencyStore` for a shared backend (Redis/SQL); the built-in store is
+process-local.
+
+## ETags and preconditions
+
+`ETag::content(bytes)` derives a strong SHA-256 ETag; `with_etag` attaches it.
+Extract `Preconditions` to check `If-None-Match` (`is_not_modified` → `304`)
+and `If-Match` (`require_if_match` → `412` or `428 precondition_required`) for
+optimistic concurrency.

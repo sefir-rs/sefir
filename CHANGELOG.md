@@ -188,7 +188,60 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   template), ADR-0012 (encrypted TOTP secret storage), and ADR-0013
   (read-only MCP endpoint).
 
+### Added
+
+- RFC 7239 `Forwarded` header parser in `sefir-security` (preferred over
+  `X-Forwarded-For`/`X-Forwarded-Proto` when present from a trusted proxy; a
+  single unambiguous `proto=https` enables HSTS; malformed values fail closed
+  to the direct peer) and the first-class `ClientIp` extractor (also works as
+  `Option<ClientIp>`) populated by the security middleware.
+- Shared rate-limit backend abstraction: `RateLimiter`, `RateLimitDecision`,
+  `RateLimitError`, `Security::rate_limiter(...)`, and optional `redis`
+  feature with `RedisRateLimit` (atomic Lua fixed window, connection manager).
+  Backend failures fail closed with `503 rate_limit_unavailable`.
+- Production preflight checks for auth configuration in
+  `AuthService::production_issues` and `App::production_issues`: insecure
+  local-development session cookies, non-`__Host-` session cookie names, JWT
+  verification with `typ` disabled or leeway over 300 seconds, and auth enabled
+  without an audit sink.
+- New workspace crate `sefir-data` (facade feature `data`): SQLx `AnyPool`
+  `Database` (PostgreSQL via SQLx `sqlx-core`/`sqlx-postgres`), async
+  migration runner, `Tx` per-request transaction extractor (commit explicit,
+  rollback on drop), cursor pagination (`PageQuery`, `Cursor`, `Page<T>`),
+  idempotency-key middleware (`Idempotency`, `MemoryIdempotencyStore`,
+  pluggable `IdempotencyStore`), and `ETag`/`Preconditions` conditional request
+  helpers (`with_etag`, `not_modified`, `412`/`428` errors). Facade
+  `App::idempotency(...)` wires the middleware.
+- New workspace crate `sefir-observe` (facade feature `observe`): `Metrics`
+  registry and request middleware exposing Prometheus text at `GET /metrics`
+  with request counts, in-flight gauge, latency histogram, and custom
+  counters/gauges; `HealthRegistry`/`HealthCheck` readiness checks and
+  `GET /healthz` / `GET /readyz` via `App::observe(ObserveConfig::new())` with
+  configurable or disableable paths.
+- New workspace crate `sefir-cli` with the `sefir` binary: `new` for
+  `minimal`, `rest`, and `production` templates (with `--sefir-path` for
+  local development), `dev`, `routes` (source scanning, table or JSON),
+  `openapi` (fetch and pretty-print from a running app), `doctor`, and
+  `keygen` (hex or URL-safe base64).
+- `examples/production` and the `production` template: PostgreSQL migrations,
+  Argon2id login/logout/me with opaque sessions and CSRF, ownership-scoped
+  items, security preflight, Prometheus metrics and health checks, optional
+  Redis shared rate limiter, Dockerfile, and Docker Compose (PostgreSQL +
+  Redis).
+- mdBook guide scaffold in `docs/book/` covering routing, validation,
+  security, auth, data, observability, CLI, and deployment.
+- Nightly fuzz workflow `.github/workflows/fuzz.yml` running the `email`,
+  `validation`, and `route_paths` targets on a schedule and uploading crash
+  artifacts.
+
 ### Changed
+
+- `Security::rate_limit` now stores an `Arc<dyn RateLimiter>` internally;
+  the in-memory `RateLimit` API is unchanged and implements `RateLimiter`.
+- Facade feature set gains `data`, `observe`, and `redis`; the prelude
+  re-exports the corresponding types (`Database`, `Tx`, `PageQuery`, `ETag`,
+  `Preconditions`, `Idempotency`, `Metrics`, `ObserveConfig`, `HealthRegistry`,
+  `ClientIp`, `RateLimiter`, and `RedisRateLimit` under `redis`).
 
 - `App::into_router` now applies security, panic-catching, and body-limit
   layers in addition to request-ID and tracing layers. Default security

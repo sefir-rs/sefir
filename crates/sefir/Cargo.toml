@@ -32,6 +32,12 @@ auth = ["dep:sefir-auth"]
 oidc = ["auth", "sefir-auth/oidc"]
 # Read-only Model Context Protocol endpoint (`/mcp`) for AI coding assistants.
 mcp = ["openapi"]
+# Prometheus metrics and liveness/readiness endpoints.
+observe = ["dep:sefir-observe"]
+# Database pools, transactions, pagination, idempotency, and ETag helpers.
+data = ["dep:sefir-data"]
+# Redis-backed shared rate limiting (implies the security middleware feature).
+redis = ["sefir-security/redis"]
 
 [dependencies]
 axum.workspace = true
@@ -39,6 +45,8 @@ http.workspace = true
 sefir-auth = { workspace = true, optional = true }
 sefir-core.workspace = true
 sefir-macros.workspace = true
+sefir-data = { workspace = true, optional = true }
+sefir-observe = { workspace = true, optional = true }
 sefir-openapi = { workspace = true, optional = true }
 sefir-security.workspace = true
 serde.workspace = true

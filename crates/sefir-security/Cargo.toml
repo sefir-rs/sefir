@@ -20,12 +20,16 @@ default = []
 # SSRF-resistant outbound HTTP client. Adds reqwest + rustls and is not
 # enabled by default; the facade exposes it as `sefir` feature `client`.
 client = ["dep:futures-util", "dep:reqwest", "dep:serde", "dep:serde_json", "dep:url"]
+# Redis-backed shared fixed-window rate limiting.
+redis = ["dep:redis"]
 
 [dependencies]
+async-trait = "0.1.92"
 axum.workspace = true
 futures-util = { workspace = true, optional = true }
 http.workspace = true
 ipnet.workspace = true
+redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager", "script"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"], optional = true }
 sefir-core.workspace = true
 serde = { workspace = true, optional = true }

@@ -78,18 +78,24 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
 - **Request limits:** request URI (8 KiB), header count (100), header value
   size (8 KiB), body size (2 MiB via Axum's body-limit layer, matching the
   `Json` extractor), and a 30-second handler timeout are enabled by default.
-  Optional concurrency and per-peer in-memory rate limits return Problem
-  Details with `Retry-After` and `X-RateLimit-*` headers.
+  Optional concurrency and per-peer rate limits return Problem Details with
+  `Retry-After` and `X-RateLimit-*` headers. The default limiter is in-memory;
+  the optional `redis` feature provides `RedisRateLimit` (atomic Lua fixed
+  window shared across instances) and fails closed with `503
+  rate_limit_unavailable` when the backend errors.
 - **Host allowlist and CORS:** host allowlists are opt-in and exact-match.
   CORS is deny-by-default with explicit origin/method/header allowlists;
   wildcard origin with credentials and wildcard request headers are rejected at
   configuration time, and preflight failures return `403` Problem Details.
 - **Trusted proxies:** forwarding headers are ignored unless the direct peer is
-  inside `Security::trusted_proxies`. For trusted peers, `X-Forwarded-For` is
+  inside `Security::trusted_proxies`. For trusted peers, RFC 7239 `Forwarded`
+  is preferred when present (otherwise `X-Forwarded-For`); addresses are
   walked right to left skipping trusted hops, so client-prepended values cannot
-  rotate rate-limit buckets. HSTS uses `X-Forwarded-Proto` only for a single,
-  unambiguous `https` value. Malformed chains fall back to the direct peer and
-  can only make limits stricter. RFC 7239 `Forwarded` is not parsed.
+  rotate rate-limit buckets. HSTS uses a single unambiguous `https` value from
+  `Forwarded` (`proto`) or `X-Forwarded-Proto`, and conflicting values fail
+  closed. Malformed chains fall back to the direct peer and can only make
+  limits stricter. Handlers read the resolved address through the `ClientIp`
+  extractor.
 - **SSRF-safe outbound client (optional `client` feature):** `SafeHttpClient`
   allows HTTPS (and `http` only when explicitly enabled), checks port and host
   allowlists, resolves each hostname once and rejects the request if any answer
@@ -105,9 +111,12 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   allowlist, a disabled request timeout, disabled global rate limiting,
   disabled Content-Security-Policy or X-Content-Type-Options, disabled/zero
   HSTS, missing HTTPS detection (`assume_https(true)` or `trusted_proxies`),
-  or enabled interactive docs. This is a preflight, not a complete production
-  audit; it does not inspect TLS termination, secrets, authentication policy,
-  or edge protections.
+  enabled interactive docs, unprotected MCP, local-development session cookies,
+  non-`__Host-` session cookie names, JWT verification with `typ` disabled or
+  clock-skew leeway above 300 seconds, or authentication enabled without an
+  audit sink. This is a preflight, not a complete production audit; it does not
+  inspect TLS termination, arbitrary config secrets, debug settings, or edge
+  protections.
 - **Passwords (`sefir-auth`):** Argon2id v0x13 via the RustCrypto `argon2`
   crate; `PasswordHasher::new` rejects parameters below OWASP minimums (19 MiB,
   2 iterations, at least one lane, 32-byte output). Unique salts, embedded-param
@@ -321,16 +330,18 @@ internet-facing hardened software:
   `OptionalAuthUser`); routes that do not authenticate do not get CSRF checks.
   Session cookie lookup is performed against the configured store per
   authenticated request (sliding idle timeout causes a store write).
-- Trusted-proxy support covers `X-Forwarded-For` and single-value
-  `X-Forwarded-Proto` only; RFC 7239 `Forwarded` and other `X-Forwarded-*`
-  headers are not parsed. Handlers extracting `ConnectInfo<SocketAddr>` still
-  see the proxy peer address; only the security middleware derives the client
-  address. Misconfigured proxies that do not append/sanitize forwarding headers
-  can weaken these guarantees, so only controlled proxies may be listed.
-- No per-route body limits, shared/Redis rate-limit storage, or complete
-  fail-closed production profile. The current production preflight checks only
-  host allowlist, timeout, and docs. There is no request decompression, so
-  compressed-body attacks are not yet a reachable path.
+- Trusted-proxy support covers RFC 7239 `Forwarded` and `X-Forwarded-For` /
+  single-value `X-Forwarded-Proto` only; other `X-Forwarded-*` headers are not
+  parsed. Handlers extracting `ConnectInfo<SocketAddr>` still see the proxy
+  peer address; use `ClientIp` for the derived address. Misconfigured proxies
+  that do not append/sanitize forwarding headers can weaken these guarantees,
+  so only controlled proxies may be listed. The Redis rate limiter requires a
+  reachable, authenticated (via URL/ACL) Redis instance and has an opt-in live Redis integration test run in CI.
+- Multipart/streaming upload limits and the complete fail-closed production
+  profile (arbitrary config-secret checks, banned debug settings) are not
+  implemented yet. There is no request decompression, so compressed-body
+  attacks are not yet a reachable path. Database/Redis-backed auth stores are
+  still in-memory by default; the production template notes this.
 - `SafeHttpClient` is optional (`client` feature), supports only `get` and
   `post_json`, and does not yet pool connections or support custom headers.
   `allow_private_networks(true)` and `allow_http(true)` disable core SSRF

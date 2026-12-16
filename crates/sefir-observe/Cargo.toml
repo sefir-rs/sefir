@@ -1,0 +1,28 @@
+[package]
+name = "sefir-observe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Prometheus metrics, liveness and readiness endpoints for Sefir"
+documentation = "https://docs.rs/sefir-observe"
+keywords = ["web", "observability", "prometheus", "health", "metrics"]
+categories = ["web-programming::http-server"]
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+axum.workspace = true
+http.workspace = true
+sefir-core.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

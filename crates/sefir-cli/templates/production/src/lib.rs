@@ -1,0 +1,286 @@
+//! Production-oriented Sefir API template with PostgreSQL, session auth,
+//! CSRF protection, security middleware, metrics, and health checks.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::header::{HeaderValue, SET_COOKIE};
+use axum::response::{IntoResponse, Response};
+use sefir::prelude::*;
+use serde::{Deserialize, Serialize};
+use sefir::sqlx::query::query;
+use sefir::sqlx::row::Row;
+
+/// Environment-driven application configuration.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub database_url: String,
+    pub redis_url: Option<String>,
+    pub allowed_hosts: Vec<String>,
+    pub assume_https: bool,
+    pub production: bool,
+    pub admin_email: Option<String>,
+    pub admin_password: Option<String>,
+}
+
+impl Config {
+    /// Reads configuration from environment variables.
+    pub fn from_env() -> Result<Self, String> {
+        let database_url = std::env::var("DATABASE_URL")
+            .map_err(|_| "DATABASE_URL must be set".to_owned())?;
+        let production = std::env::var("SEFIR_ENV")
+            .is_ok_and(|value| value.eq_ignore_ascii_case("production"));
+        let allowed_hosts = std::env::var("SEFIR_ALLOWED_HOSTS")
+            .unwrap_or_else(|_| "localhost:3000,127.0.0.1:3000".to_owned())
+            .split(',')
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let redis_url = std::env::var("REDIS_URL").ok().filter(|value| !value.is_empty());
+        let assume_https = std::env::var("SEFIR_ASSUME_HTTPS").is_ok_and(|value| {
+            value.eq_ignore_ascii_case("true") || value == "1"
+        });
+        let admin_email = std::env::var("SEFIR_ADMIN_EMAIL").ok().filter(|v| !v.is_empty());
+        let admin_password = std::env::var("SEFIR_ADMIN_PASSWORD").ok().filter(|v| !v.is_empty());
+        Ok(Self {
+            database_url,
+            redis_url,
+            allowed_hosts,
+            assume_https,
+            production,
+            admin_email,
+            admin_password,
+        })
+    }
+}
+
+/// Request body for logging in.
+#[derive(Deserialize, Schema, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct LoginInput {
+    #[validate(email)]
+    pub email: String,
+    #[validate(length(min = 8, max = 256))]
+    pub password: String,
+}
+
+/// Request body for creating an item.
+#[derive(Deserialize, Schema, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct CreateItem {
+    #[validate(length(min = 1, max = 120))]
+    pub name: String,
+}
+
+/// An owned item returned by the API.
+#[derive(Debug, Serialize, Schema)]
+pub struct Item {
+    pub id: i64,
+    pub owner_id: String,
+    pub name: String,
+}
+
+/// Builds the application, connects and migrates the database, and enforces
+/// `validate_production()` when `SEFIR_ENV=production`.
+pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>> {
+    let db = Database::connect(&config.database_url).await?;
+    db.migrate("migrations").await?;
+    let hasher = PasswordHasher::default();
+    if let (Some(email), Some(password)) = (&config.admin_email, &config.admin_password) {
+        let password_hash = hasher.hash_password(password)?;
+        query(
+            "INSERT INTO users (id, email, password_hash, roles) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (email) DO NOTHING",
+        )
+        .bind("admin")
+        .bind(email)
+        .bind(password_hash)
+        .bind("admin,member")
+        .execute(db.pool())
+        .await?;
+    }
+
+    // In-memory sessions are process-local; replace with a durable session
+    // store before scaling horizontally or restarting often.
+    let sessions = SessionManager::in_memory(SessionConfig::default())?;
+    let audit = Arc::new(MemoryAuditSink::new());
+    let auth = AuthService::new()
+        .with_sessions(sessions.clone())
+        .with_audit_sink(audit);
+
+    let mut header_policy = HeaderPolicy::default();
+    header_policy.hsts = Some(
+        Hsts::new(Duration::from_secs(365 * 24 * 60 * 60)).include_subdomains(true),
+    );
+    let mut security = Security::new()
+        .allowed_hosts(config.allowed_hosts)
+        .headers(header_policy)
+        .assume_https(config.assume_https);
+    security = match config.redis_url.as_deref() {
+        Some(redis_url) => {
+            let limiter = RedisRateLimit::connect(redis_url, 120, Duration::from_secs(60))
+                .await?;
+            security.rate_limiter(Arc::new(limiter))
+        }
+        None => security.rate_limit(RateLimit::new(120, Duration::from_secs(60))),
+    };
+
+    let health_db = db.clone();
+    let app = App::new()
+        .security(security)
+        .state(db)
+        .state(sessions)
+        .state(hasher)
+        .auth(auth)
+        .routes(routes![login, logout, me, list_items, create_item])
+        .observe(ObserveConfig::new().health_check("database", move || {
+            let db = health_db.clone();
+            async move { db.ping().await.map_err(|error| error.to_string()) }
+        }));
+
+    if config.production {
+        app.validate_production()?;
+    }
+    Ok(app)
+}
+
+#[post("/auth/login", tag = "auth", summary = "Log in and start a session")]
+async fn login(
+    State(db): State<Database>,
+    State(sessions): State<SessionManager>,
+    State(hasher): State<PasswordHasher>,
+    State(auth): State<AuthService>,
+    Validated(Json(input)): Validated<Json<LoginInput>>,
+) -> ApiResult<Response> {
+    let row = query("SELECT id, password_hash, roles FROM users WHERE email = $1")
+        .bind(&input.email)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(DataError::from)?;
+    let stored_hash = row
+        .as_ref()
+        .map(|row| row.try_get::<String, _>("password_hash"))
+        .transpose()
+        .map_err(DataError::from)?;
+    if !hasher.verify_or_dummy(&input.password, stored_hash.as_deref()) {
+        auth.emit(AuditEvent::new(AuditAction::LoginFailed, AuditOutcome::Failure));
+        return Err(ApiError::unauthorized("Invalid email or password."));
+    }
+    let Some(row) = row else {
+        auth.emit(AuditEvent::new(AuditAction::LoginFailed, AuditOutcome::Failure));
+        return Err(ApiError::unauthorized("Invalid email or password."));
+    };
+    let id: String = row.try_get("id").map_err(DataError::from)?;
+    let roles_text: String = row.try_get("roles").map_err(DataError::from)?;
+    let roles: Vec<String> = roles_text
+        .split(',')
+        .map(str::trim)
+        .filter(|role| !role.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let issued = sessions
+        .create(id.clone(), roles, Vec::new())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "failed to create session");
+            ApiError::internal("Could not create a session.")
+        })?;
+    let cookie = sessions
+        .set_cookie_header(&issued.session_token)
+        .map_err(|error| {
+            tracing::error!(%error, "failed to build session cookie");
+            ApiError::internal("Could not create a session.")
+        })?;
+    auth.emit(
+        AuditEvent::new(AuditAction::LoginSucceeded, AuditOutcome::Success).with_subject(id),
+    );
+    let mut response = Json(serde_json::json!({ "csrf_token": issued.csrf_token })).into_response();
+    response.headers_mut().insert(
+        SET_COOKIE,
+        HeaderValue::from_str(&cookie).map_err(|error| {
+            tracing::error!(%error, "invalid session cookie header");
+            ApiError::internal("Could not create a session.")
+        })?,
+    );
+    Ok(response)
+}
+
+#[post("/auth/logout", status = 204, tag = "auth", summary = "End the current session")]
+async fn logout(
+    State(sessions): State<SessionManager>,
+    user: AuthUser,
+) -> ApiResult<Response> {
+    if let Some(session_id) = user.context().session_id.as_deref() {
+        sessions.revoke_by_id(session_id).await.map_err(|error| {
+            tracing::error!(%error, "failed to revoke session");
+            ApiError::internal("Could not log out.")
+        })?;
+    }
+    let mut response = NoContent.into_response();
+    response.headers_mut().insert(
+        SET_COOKIE,
+        HeaderValue::from_str(&sessions.clear_cookie_header()).map_err(|error| {
+            tracing::error!(%error, "invalid clear-cookie header");
+            ApiError::internal("Could not log out.")
+        })?,
+    );
+    Ok(response)
+}
+
+#[get("/auth/me", tag = "auth", summary = "Return the authenticated principal")]
+async fn me(user: AuthUser) -> Json<serde_json::Value> {
+    let context = user.context();
+    Json(serde_json::json!({
+        "subject": context.subject,
+        "roles": context.roles,
+        "scopes": context.scopes,
+        "method": context.method.as_str(),
+    }))
+}
+
+#[get("/api/items", tag = "items", summary = "List items owned by the caller")]
+async fn list_items(
+    State(db): State<Database>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<Item>>> {
+    let rows = query(
+        "SELECT id, owner_id, name FROM items WHERE owner_id = $1 ORDER BY id DESC LIMIT 100",
+    )
+    .bind(user.subject())
+    .fetch_all(db.pool())
+    .await
+    .map_err(DataError::from)?;
+    let items = rows
+        .into_iter()
+        .map(row_to_item)
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(Json(items))
+}
+
+#[post("/api/items", status = 201, tag = "items", summary = "Create an item")]
+async fn create_item(
+    user: AuthUser,
+    mut tx: Tx,
+    Validated(Json(input)): Validated<Json<CreateItem>>,
+) -> ApiResult<Json<Item>> {
+    let row = query(
+        "INSERT INTO items (owner_id, name) VALUES ($1, $2) RETURNING id, owner_id, name",
+    )
+    .bind(user.subject())
+    .bind(&input.name)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(DataError::from)?;
+    let item = row_to_item(row)?;
+    tx.commit().await?;
+    Ok(Json(item))
+}
+
+fn row_to_item(row: sefir::sqlx::any::AnyRow) -> ApiResult<Item> {
+    Ok(Item {
+        id: row.try_get("id").map_err(DataError::from)?,
+        owner_id: row.try_get("owner_id").map_err(DataError::from)?,
+        name: row.try_get("name").map_err(DataError::from)?,
+    })
+}

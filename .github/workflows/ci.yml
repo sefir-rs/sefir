@@ -26,7 +26,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Crate license files match the workspace root
         run: |
-          for crate in sefir sefir-auth sefir-core sefir-macros sefir-openapi sefir-security; do
+          for crate in sefir sefir-auth sefir-core sefir-macros sefir-openapi sefir-security sefir-data sefir-observe sefir-cli; do
             cmp LICENSE-MIT "crates/$crate/LICENSE-MIT"
             cmp LICENSE-APACHE "crates/$crate/LICENSE-APACHE"
           done
@@ -56,6 +56,22 @@ jobs:
         run: |
           cargo check -p sefir --features mcp --locked
           cargo test -p sefir --features mcp --test mcp --locked
+      - name: Observe feature tests
+        run: |
+          cargo test -p sefir-observe --locked
+          cargo test -p sefir --features observe --test observe --locked
+      - name: Data feature tests
+        run: |
+          cargo test -p sefir-data --locked
+          cargo test -p sefir --features data --test data --locked
+      - name: CLI tests
+        run: cargo test -p sefir-cli --locked
+      - name: Redis rate limiter check
+        run: |
+          cargo check -p sefir --features redis --locked
+          cargo test -p sefir-security --features redis --lib --locked
+      - name: Production example check
+        run: cargo check -p sefir-example-production --locked
 
   admin-ui:
     name: Admin UI
@@ -102,6 +118,40 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --no-self-update
       - run: cargo +${{ matrix.toolchain }} test --workspace --locked
+
+  integration-db:
+    name: PostgreSQL and Redis integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: sefir
+          POSTGRES_PASSWORD: sefir
+          POSTGRES_DB: sefir
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sefir -d sefir"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://sefir:sefir@127.0.0.1:5432/sefir
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - run: cargo test -p sefir-data --test postgres --locked
+      - run: cargo test -p sefir-security --features redis --lib redis_limiter_enforces_limit_against_live_server -- --ignored --locked
 
   docs:
     name: Rustdoc

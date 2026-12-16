@@ -1,0 +1,47 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sefir
+      POSTGRES_PASSWORD: sefir
+      POSTGRES_DB: sefir
+    ports:
+      - "5432:5432"
+    volumes:
+      - sefir-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sefir -d sefir"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SEFIR_ENV: production
+      BIND_ADDR: 0.0.0.0:3000
+      DATABASE_URL: postgres://sefir:sefir@db:5432/sefir
+      SEFIR_ALLOWED_HOSTS: localhost:3000
+      SEFIR_ASSUME_HTTPS: "true"
+      REDIS_URL: redis://redis:6379
+      SEFIR_ADMIN_EMAIL: admin@example.com
+      SEFIR_ADMIN_PASSWORD: change-me-please-now
+    ports:
+      - "3000:3000"
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  sefir-pg:

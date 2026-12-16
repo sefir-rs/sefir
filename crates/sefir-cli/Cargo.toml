@@ -1,0 +1,30 @@
+[package]
+name = "sefir-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "CLI for Sefir: scaffold projects, inspect routes, fetch OpenAPI, diagnose configs, and generate keys"
+documentation = "https://docs.rs/sefir-cli"
+keywords = ["web", "cli", "scaffold", "openapi", "framework"]
+categories = ["command-line-utilities", "web-programming::http-server"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sefir"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23.1"
+clap = { version = "4.6", features = ["derive"] }
+getrandom = "0.4.4"
+serde_json.workspace = true
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+uuid.workspace = true

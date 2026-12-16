@@ -20,8 +20,11 @@
 #[cfg(feature = "client")]
 pub mod client;
 mod cors;
+mod forwarded;
 mod headers;
 mod rate_limit;
+#[cfg(feature = "redis")]
+mod redis_limit;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -38,8 +41,11 @@ use tokio::sync::Semaphore;
 #[cfg(feature = "client")]
 pub use client::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_ip};
 pub use cors::Cors;
+pub use forwarded::ClientIp;
 pub use headers::{HeaderPolicy, Hsts};
-pub use rate_limit::RateLimit;
+pub use rate_limit::{RateLimit, RateLimitDecision, RateLimitError, RateLimiter};
+#[cfg(feature = "redis")]
+pub use redis_limit::RedisRateLimit;
 
 const DEFAULT_MAX_URI_BYTES: usize = 8 * 1024;
 const DEFAULT_MAX_HEADER_COUNT: usize = 100;
@@ -105,7 +111,7 @@ pub struct Security {
     max_body_bytes: usize,
     request_timeout: Option<Duration>,
     concurrency: Option<Arc<Semaphore>>,
-    rate_limit: Option<RateLimit>,
+    rate_limit: Option<Arc<dyn RateLimiter>>,
     assume_https: bool,
 }
 
@@ -194,8 +200,9 @@ impl Security {
     /// - Malformed forwarding data falls back to the direct peer address, which
     ///   can only make limits stricter, never bypass them.
     ///
-    /// `Forwarded` (RFC 7239) is not parsed; only the de-facto
-    /// `X-Forwarded-For` and `X-Forwarded-Proto` headers are understood.
+    /// - `Forwarded` (RFC 7239) is parsed when present and takes precedence
+    ///   over `X-Forwarded-For` / `X-Forwarded-Proto`; malformed values fail
+    ///   closed to the direct peer address.
     ///
     /// Only list proxies you control, and make sure they overwrite or strip
     /// forwarding headers from untrusted clients as appropriate.
@@ -319,7 +326,15 @@ impl Security {
     /// Enables the in-memory per-peer rate limit.
     #[must_use]
     pub fn rate_limit(mut self, rate_limit: RateLimit) -> Self {
-        self.rate_limit = Some(rate_limit);
+        self.rate_limit = Some(Arc::new(rate_limit));
+        self
+    }
+
+    /// Enables a custom shared rate limiter such as
+    /// [`RedisRateLimit`] (feature `redis`) for multi-instance deployments.
+    #[must_use]
+    pub fn rate_limiter(mut self, rate_limiter: Arc<dyn RateLimiter>) -> Self {
+        self.rate_limit = Some(rate_limiter);
         self
     }
 
@@ -418,10 +433,26 @@ pub async fn middleware(
     let direct_peer = direct_peer(&request);
     let peer_trusted =
         direct_peer.is_some_and(|peer| is_trusted_proxy(&security.trusted_proxies, peer));
+    let forwarded_https = if request.headers().contains_key("forwarded") {
+        forwarded::forwarded_header_proto_is_https(request.headers())
+    } else {
+        forwarded_proto_is_https(request.headers())
+    };
     let is_https = security.assume_https
         || request.uri().scheme_str() == Some("https")
-        || (peer_trusted && forwarded_proto_is_https(request.headers()));
-    let mut response = enforce(&security, request, next, peer_trusted).await;
+        || (peer_trusted && forwarded_https);
+    let client_ip = direct_peer.map(|peer| {
+        if peer_trusted {
+            forwarded::resolve_client_ip(request.headers(), peer, &security.trusted_proxies)
+        } else {
+            peer
+        }
+    });
+    let mut request = request;
+    if let Some(ip) = client_ip {
+        request.extensions_mut().insert(ClientIp::new(ip));
+    }
+    let mut response = enforce(&security, request, next, client_ip).await;
     headers::apply_headers(&security.headers, &mut response, is_https);
     response
 }
@@ -430,7 +461,7 @@ async fn enforce(
     security: &Security,
     request: Request,
     next: Next,
-    peer_trusted: bool,
+    client_ip: Option<IpAddr>,
 ) -> Response {
     if request.uri().to_string().len() > security.max_uri_bytes {
         return problem(
@@ -471,18 +502,10 @@ async fn enforce(
             .headers()
             .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
 
-    let peer_ip = direct_peer(&request).map(|peer| {
-        if peer_trusted {
-            forwarded_client_ip(request.headers(), peer, &security.trusted_proxies)
-        } else {
-            peer
-        }
-    });
-
     let rate_headers = match &security.rate_limit {
-        Some(limiter) => match limiter.check(peer_ip) {
-            Ok(info) => Some(info),
-            Err(rejection) => {
+        Some(limiter) => match limiter.check(client_ip).await {
+            Ok(decision) if decision.allowed => Some(decision),
+            Ok(decision) => {
                 let mut response = problem(
                     StatusCode::TOO_MANY_REQUESTS,
                     "rate_limited",
@@ -490,16 +513,24 @@ async fn enforce(
                 );
                 insert_rate_headers(
                     response.headers_mut(),
-                    rejection.limit,
+                    decision.limit,
                     0,
-                    rejection.reset_after_secs,
+                    decision.reset_after_secs,
                 );
                 insert_seconds(
                     response.headers_mut(),
                     HeaderName::from_static("retry-after"),
-                    rejection.reset_after_secs,
+                    decision.reset_after_secs,
                 );
                 return response;
+            }
+            Err(error) => {
+                tracing::error!(%error, "rate limiter backend failed; failing closed");
+                return problem(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "rate_limit_unavailable",
+                    "Rate limiting is temporarily unavailable. Please retry later.",
+                );
             }
         },
         None => None,
@@ -581,39 +612,6 @@ fn is_trusted_proxy(trusted_proxies: &[IpNet], peer: IpAddr) -> bool {
     trusted_proxies
         .iter()
         .any(|network| network.contains(&peer))
-}
-
-/// Resolves the client address from `X-Forwarded-For` for a trusted direct
-/// peer. Entries are consumed right to left, skipping trusted proxy hops, so
-/// values prepended by the client are never selected.
-fn forwarded_client_ip(
-    headers: &HeaderMap,
-    direct_peer: IpAddr,
-    trusted_proxies: &[IpNet],
-) -> IpAddr {
-    let mut chain = Vec::new();
-    for value in headers.get_all("x-forwarded-for") {
-        let Ok(value) = value.to_str() else {
-            return direct_peer;
-        };
-        for token in value.split(',') {
-            let token = token.trim();
-            if token.is_empty() {
-                return direct_peer;
-            }
-            let Ok(address) = token.parse::<IpAddr>() else {
-                return direct_peer;
-            };
-            chain.push(address.to_canonical());
-        }
-    }
-
-    for address in chain.iter().rev() {
-        if !is_trusted_proxy(trusted_proxies, *address) {
-            return *address;
-        }
-    }
-    chain.first().copied().unwrap_or(direct_peer)
 }
 
 /// Returns `true` only for a single, unambiguous `X-Forwarded-Proto: https`.
@@ -1140,6 +1138,36 @@ mod tests {
             response_headers[header::STRICT_TRANSPORT_SECURITY],
             "max-age=31536000"
         );
+    }
+
+    #[derive(Debug)]
+    struct FailingLimiter;
+
+    #[async_trait::async_trait]
+    impl RateLimiter for FailingLimiter {
+        async fn check(&self, _key: Option<IpAddr>) -> Result<RateLimitDecision, RateLimitError> {
+            Err(RateLimitError::new("backend down"))
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_backend_failure_fails_closed_with_503() {
+        let app = app(Security::new().rate_limiter(Arc::new(FailingLimiter)));
+        let (status, headers, problem) = send(&app, get_ok()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(problem["code"], "rate_limit_unavailable");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+
+    #[tokio::test]
+    async fn custom_rate_limiter_decisions_are_enforced() {
+        let limiter = RateLimit::new(1, Duration::from_secs(60));
+        let app = app(Security::new().rate_limiter(Arc::new(limiter)));
+        let (status, _, _) = send(&app, get_ok()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, problem) = send(&app, get_ok()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(problem["code"], "rate_limited");
     }
 
     #[tokio::test]

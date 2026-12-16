@@ -1,9 +1,81 @@
 //! In-memory fixed-window rate limiting keyed by peer address.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+
+/// Outcome of a rate-limit check from any [`RateLimiter`] backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimitDecision {
+    /// Whether the request may proceed.
+    pub allowed: bool,
+    /// Configured maximum requests in the window.
+    pub limit: u32,
+    /// Requests remaining in the current window.
+    pub remaining: u32,
+    /// Seconds until the current window resets.
+    pub reset_after_secs: u64,
+}
+
+/// Error returned when a rate-limit backend (for example Redis) cannot be
+/// reached. The middleware fails closed with `503 rate_limit_unavailable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitError {
+    message: String,
+}
+
+impl RateLimitError {
+    /// Creates a backend error with a diagnostic message.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for RateLimitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RateLimitError {}
+
+/// Asynchronous rate-limit backend keyed by client IP address.
+///
+/// Implement this trait to plug a shared store (see [`crate::RedisRateLimit`]
+/// behind the `redis` feature) into `Security::rate_limiter(...)`. Backend
+/// failures must return [`RateLimitError`]; the middleware fails closed.
+#[async_trait]
+pub trait RateLimiter: Send + Sync + fmt::Debug {
+    /// Checks and consumes one request for `key`.
+    async fn check(&self, key: Option<IpAddr>) -> Result<RateLimitDecision, RateLimitError>;
+}
+
+#[async_trait]
+impl RateLimiter for RateLimit {
+    async fn check(&self, key: Option<IpAddr>) -> Result<RateLimitDecision, RateLimitError> {
+        Ok(match self.check_local(key) {
+            Ok(headers) => RateLimitDecision {
+                allowed: true,
+                limit: headers.limit,
+                remaining: headers.remaining,
+                reset_after_secs: headers.reset_after_secs,
+            },
+            Err(rejection) => RateLimitDecision {
+                allowed: false,
+                limit: rejection.limit,
+                remaining: 0,
+                reset_after_secs: rejection.reset_after_secs,
+            },
+        })
+    }
+}
 
 /// Upper bound on tracked rate-limit keys (distinct peer addresses).
 ///
@@ -97,7 +169,7 @@ impl RateLimit {
         self.window
     }
 
-    pub(crate) fn check(&self, key: Option<IpAddr>) -> Result<RateHeaders, RateRejection> {
+    pub(crate) fn check_local(&self, key: Option<IpAddr>) -> Result<RateHeaders, RateRejection> {
         self.check_at(Instant::now(), key)
     }
 

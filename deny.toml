@@ -30,6 +30,8 @@ allow = [
   "MPL-2.0",
   "Unlicense",
   "CC0-1.0",
+  # Root certificate data used by rustls/webpki-roots (permissive data license).
+  "CDLA-Permissive-2.0",
 ]
 
 [bans]

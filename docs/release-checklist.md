@@ -8,7 +8,9 @@ yanked but not replaced), so a mistake costs a version number.
 
 - [ ] Register the `sefir-rs` GitHub organization/repository and push `main`.
 - [ ] Confirm crate names and ownership on crates.io (`sefir`, `sefir-core`,
-      `sefir-macros`, `sefir-openapi`; all were unclaimed at planning time).
+      `sefir-macros`, `sefir-openapi`, `sefir-security`, `sefir-auth`,
+      `sefir-data`, `sefir-observe`, `sefir-cli`; all were unclaimed at
+      planning time).
 - [ ] Reserve or publish the project domain used in package metadata and
       Problem Details `type` URIs (`sefir.rs`), or update the URIs first.
 - [ ] Enable GitHub private vulnerability reporting, branch protection, secret
@@ -38,6 +40,15 @@ cargo check -p sefir --no-default-features --lib --tests --locked
 cargo test -p sefir --no-default-features --test minimal --locked
 cargo check -p sefir --features client --all-targets --locked
 cargo test -p sefir-security --features client --lib --locked
+cargo check -p sefir --features redis --locked
+cargo test -p sefir-security --features redis --lib --locked
+cargo test -p sefir-observe --locked
+cargo test -p sefir --features observe --test observe --locked
+DATABASE_URL=postgres://sefir:sefir@127.0.0.1:5432/sefir cargo test -p sefir-data --locked
+cargo test -p sefir-data --test postgres --locked  # skips cleanly without DATABASE_URL
+cargo test -p sefir --features data --test data --locked
+cargo test -p sefir-cli --locked
+cargo check -p sefir-example-production --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo audit
 cargo deny check
@@ -62,7 +73,10 @@ registry). Publish in dependency order:
 3. `sefir-security`
 4. `sefir-auth`
 5. `sefir-openapi`
-6. `sefir`
+6. `sefir-data`
+7. `sefir-observe`
+8. `sefir`
+9. `sefir-cli`
 
 For each crate before publishing:
 
@@ -78,8 +92,14 @@ cargo publish -p sefir-auth --dry-run --locked
 cargo publish -p sefir-auth --locked
 cargo publish -p sefir-openapi --dry-run --locked
 cargo publish -p sefir-openapi --locked
+cargo publish -p sefir-data --dry-run --locked
+cargo publish -p sefir-data --locked
+cargo publish -p sefir-observe --dry-run --locked
+cargo publish -p sefir-observe --locked
 cargo publish -p sefir --dry-run --locked
 cargo publish -p sefir --locked
+cargo publish -p sefir-cli --dry-run --locked
+cargo publish -p sefir-cli --locked
 ```
 
 Checklist for each publish:

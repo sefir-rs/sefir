@@ -40,7 +40,10 @@ a phase ends when its gate is met, not when a calendar says so.
 
 **Still to close before calling v0.1 complete:**
 
-- [ ] Run the fuzz targets under `cargo fuzz` and wire a timed nightly job.
+- [x] Run the fuzz targets under `cargo fuzz` and wire a timed nightly job.
+      Nightly workflow `.github/workflows/fuzz.yml` is wired; local 10-second
+      runs completed with no crashes (`email` ~1.1M runs, `validation` ~385k
+      runs, `route_paths` ~183k runs).
 - [ ] Dry-run `sefir-openapi` and `sefir` after lower crates are published (or
       against a temporary registry); register the GitHub organization and
       domain before the first real publish.
@@ -76,20 +79,27 @@ a phase ends when its gate is met, not when a calendar says so.
       CSP/nosniff/HSTS (or zero max-age), missing HTTPS detection
       (`assume_https` or `trusted_proxies`), or enabled docs.
 - [ ] Extend the production preflight to auth/config secrets and debug-settings
-      checks once those configuration layers exist.
-- [ ] CSRF protection for cookie-authenticated unsafe methods (pairs with the
-      auth/session work in v0.3).
-- [ ] RFC 7239 `Forwarded` parser and a first-class client-IP extension for
-      handlers (security middleware already uses the derived address).
+      checks once those configuration layers exist. Auth checks (local-dev
+      session cookies, JWT `typ`/leeway, audit sink) are implemented; debug
+      settings and arbitrary config-secret redaction remain.
+- [x] CSRF protection for cookie-authenticated unsafe methods (per-session
+      synchronizer token enforced by the auth extractor).
+- [x] RFC 7239 `Forwarded` parser (preferred over `X-Forwarded-For`/`-Proto`
+      when trusted) and a first-class `ClientIp` extractor for handlers.
 - [x] Per-route JSON body limits: `body_limit = <bytes>` route option
       overrides the global limit higher or lower (tested both directions).
-- [ ] Redis/shared rate-limit storage, multipart/streaming upload limits, and
-      decompression-bomb protection if/when request decompression is added.
+- [x] Redis/shared rate-limit storage via the `RateLimiter` trait and
+      `RedisRateLimit` (`redis` feature, atomic Lua fixed window, fail-closed
+      on backend errors); unit-tested decision logic plus an opt-in live
+      Redis integration test wired into CI.
+- [ ] Multipart/streaming upload limits, and decompression-bomb protection
+      if/when request decompression is added.
 - [ ] Complete fail-closed production profile once auth/config secrets exist
       (JWT/session keys, HSTS policy, banned debug settings, secret redaction
-      in config dumps).
-- [ ] Threat-model v2, ZAP baseline, timed nightly fuzz runs, and an example
-      showing the full security policy.
+      in config dumps). Auth session/JWT/audit checks are in place.
+- [x] Example showing the full security policy (`examples/production` and the
+      `production` project template).
+- [ ] Threat-model v2, ZAP baseline, and recorded nightly fuzz runs.
 
 **Gate:** HTTP-boundary, CORS/CSRF, limit, SSRF, and redaction attack suites
 pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
@@ -181,25 +191,35 @@ unchecked items above remain prerequisites to closing this gate.
 
 ## v0.4 — Data and production operations
 
-- `sefir-data`: SQLx pools (Postgres default; MySQL/SQLite by feature),
-  transaction extractor, migration workflow, cursor pagination, idempotency
-  keys, ETag/`If-Match`.
-- `sefir-observe`: Prometheus and OpenTelemetry metrics, structured logs,
-  readiness/liveness endpoints.
-- `examples/production` with Postgres, Redis, and Docker Compose.
+- [x] `sefir-data`: SQLx `AnyPool` over PostgreSQL (driver selection uses
+      `sqlx-core` + `sqlx-postgres` directly so unused MySQL/SQLite optional
+      dependencies are excluded), `Tx` transaction extractor, migration
+      runner, cursor pagination, idempotency-key middleware with pluggable
+      store, and ETag/`If-Match`/`If-None-Match` preconditions.
+- [x] `sefir-observe`: Prometheus metrics, structured logs, and
+      readiness/liveness endpoints.
+- [ ] OpenTelemetry metrics/tracing export.
+- [x] `examples/production` with PostgreSQL, optional Redis rate limiter, and
+      Docker Compose (plus matching `production` CLI template).
 
-**Gate:** real-database/Redis integration tests; graceful shutdown and
-connection-leak tests under load; idempotency and pagination race tests.
+**Gate:** PostgreSQL pool/migration/transaction integration tests run against a
+service database; Redis integration tests under concurrency/load, graceful shutdown and
+connection-leak tests, and idempotency/pagination race tests remain. MySQL and
+SQLite driver features are deferred until a patched SQLx set compatible with
+MSRV 1.89 is available.
 
 ## v0.5 — Developer tools and documentation
 
-- CLI: `new`, `dev`, `routes`, `openapi`, `doctor`, `keygen`.
-- Project templates: minimal, REST + Postgres + auth, production.
-- mdBook guide, security cookbook, migration notes from FastAPI and Axum.
-- Every documentation code block tested.
+- [x] CLI: `new`, `dev`, `routes`, `openapi`, `doctor`, `keygen` (`sefir-cli`).
+- [x] Project templates: `minimal`, `rest`, and `production` (Postgres +
+      session auth + security/observe/Redis).
+- [x] mdBook guide scaffold in `docs/book/`.
+- [ ] Security cookbook, migration notes from FastAPI and Axum, CI mdBook
+      build, and testing every documentation code block.
 
 **Gate:** a new user can go from README to a running documented API in under
-five minutes on a clean machine or container.
+five minutes on a clean machine or container (CLI + templates are in place;
+clean-machine verification and tested docs remain).
 
 ## v1.0 — Stability
 

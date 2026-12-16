@@ -12,19 +12,27 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 
 > **Project status: pre-1.0, experimental.** The API is unstable and the
 > project has **not** been independently audited. The v0.2 HTTP security
-> baseline is partly in place (security headers, CORS, limits, timeouts, rate
-> limiting, panic catching, trusted-proxy handling, an optional SSRF-safe
-> outbound client, `Secret<T>`, and an initial production preflight), and the
-> v0.3 authentication core has landed: Argon2id passwords, asymmetric JWT/JWKS,
-> opaque sessions with CSRF protection, hashed API keys, role/scope checks,
-> rotating refresh tokens with reuse detection, audit event sinks, an optional
-> OIDC Authorization Code + PKCE client, TOTP/recovery-code helpers, per-account
-> login lockout, and a `examples/secure-api` walkthrough (including the full
-> password → MFA challenge → TOTP/recovery → session flow and an embedded
-> React/shadcn-style admin panel template at `/admin` with typed admin APIs).
-> Still missing: a built-in framework MFA login endpoint, durable/Redis stores,
-> ZAP/fuzzing automation, and a complete fail-closed production profile. Do not
-> expose a Sefir app directly to the public internet yet. See
+> baseline is largely in place (security headers, CORS, limits, timeouts, rate
+> limiting, panic catching, trusted-proxy handling including RFC 7239
+> `Forwarded` and the `ClientIp` extractor, an optional SSRF-safe outbound
+> client, `Secret<T>`, an optional Redis shared rate limiter, and a growing
+> production preflight), and the v0.3 authentication core has landed: Argon2id
+> passwords, asymmetric JWT/JWKS, opaque sessions with CSRF protection, hashed
+> API keys, role/scope checks, rotating refresh tokens with reuse detection,
+> audit event sinks, an optional OIDC Authorization Code + PKCE client,
+> TOTP/recovery-code helpers, per-account login lockout, and an
+> `examples/secure-api` walkthrough (including the full password → MFA
+> challenge → TOTP/recovery → session flow and an embedded React/shadcn-style
+> admin panel template at `/admin` with typed admin APIs). The data layer
+> (`sefir-data`: SQLx pools, migrations, transactions, cursor pagination,
+> idempotency keys, ETag preconditions), observability (`sefir-observe`:
+> Prometheus metrics, liveness/readiness), and the `sefir` CLI (`new`, `dev`,
+> `routes`, `openapi`, `doctor`, `keygen`) have landed, with a PostgreSQL +
+> Redis production example and mdBook guide in `docs/book/`.
+> Still missing: database/Redis-backed auth stores, a built-in framework MFA
+> login endpoint, multipart/streaming upload limits, OpenTelemetry export, ZAP
+> baseline, live OIDC provider tests, and the full security evidence gates. Do
+> not expose a Sefir app directly to the public internet without review. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
 ## Why Sefir?
@@ -138,13 +146,16 @@ cargo run -p sefir-example-todo
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
 | AI coding (MCP, optional `mcp` feature) | Read-only Model Context Protocol endpoint via `App::mcp(McpConfig::new())` (default `POST /mcp`): JSON-RPC `initialize`/`ping`/`tools`/`resources`/`prompts`; tools `list_routes`, `get_route` (schemas/params/limits), `get_openapi`, `framework_info`; resources `sefir://routes`, `sefir://openapi`, `sefir://framework`; hidden routes excluded by default; production preflight flags it unless `allow_in_production(true)` |
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
-| Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs (right-to-left `X-Forwarded-For`, single-value `X-Forwarded-Proto`). Feature `client`: `SafeHttpClient` with SSRF protections |
-| Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, missing global rate limit, disabled CSP/nosniff/HSTS, missing HTTPS detection (`assume_https`/`trusted_proxies`), or enabled interactive docs (preflight, not a full audit) |
+| Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs with RFC 7239 `Forwarded` (preferred) or `X-Forwarded-For` right-to-left resolution and single-value `X-Forwarded-Proto`; `ClientIp` extractor for handlers. Feature `client`: `SafeHttpClient` with SSRF protections. Feature `redis`: shared `RedisRateLimit` (atomic Lua fixed window, fails closed with `503 rate_limit_unavailable`) |
+| Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, missing global rate limit, disabled CSP/nosniff/HSTS, missing HTTPS detection (`assume_https`/`trusted_proxies`), enabled interactive docs or unprotected MCP, local-development session cookies, disabled JWT `typ` checks, excessive JWT clock-skew leeway, and auth without an audit sink (preflight, not a full audit) |
 | Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`, startup calibration against a target hash duration (`PasswordHasher::calibrated`, bounded iterations); `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `Rbac` + `AuthUser`/`OptionalAuthUser` extractors with explicit role/scope/permission/ownership helpers; rotating refresh tokens with atomic consume, family revocation on reuse, and optional linked-session revocation (rotation retires the previous session; reuse revokes every linked session); structured `AuditSink` hooks for auth success/failure/CSRF events; optional `oidc` feature: OpenID Connect Authorization Code + PKCE (S256) with discovery, `SafeHttpClient`-fetched JWKS/token endpoint, state/nonce/azp/at_hash checks, and JWKS rotation retry; MFA helpers: RFC 6238 TOTP enrollment/verification with replay-step tracking, skewed-window config, `generate_totp`, 96-bit one-time recovery codes with constant-time hash lookup, `MfaChallengeManager` single-use hashed challenges, and `TotpSecretCipher` XChaCha20-Poly1305 at-rest encryption with subject-bound AAD (with a full enrollment → challenge → TOTP/recovery → session ceremony in `examples/secure-api`, where TOTP secrets are sealed with an ephemeral process key); `LoginLimiter`: hashed per-account failure lockout with bounded table |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
+| Data (`sefir-data`, feature `data`) | SQLx `Database` (`AnyPool`; PostgreSQL driver), async migration runner, `Tx` per-request transaction extractor (commit explicit, rollback on drop), cursor pagination (`PageQuery`, `Cursor`, `Page<T>`), idempotency-key middleware with fingerprint/credential scoping and pluggable `IdempotencyStore` (`App::idempotency(...)`), and `ETag`/`Preconditions` (`If-Match`/`If-None-Match`) helpers |
+| Observability (`sefir-observe`, feature `observe`) | `App::observe(ObserveConfig::new())` mounts `GET /metrics` (Prometheus text: request counts, in-flight gauge, latency histogram, custom counters/gauges), `GET /healthz` liveness, and `GET /readyz` readiness with pluggable async `HealthCheck`s returning `503` details when unhealthy |
+| CLI (`sefir-cli`, binary `sefir`) | `new` (`minimal`/`rest`/`production` templates, optional `--sefir-path`), `dev`, `routes` (source scanning, table/JSON), `openapi` (fetch/pretty-print), `doctor`, `keygen` |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
-| Features | `openapi` (default), `docs` (default, requires `openapi`), `auth` (default), and optional `client` (SSRF-safe outbound HTTP), `oidc`, and `mcp` (read-only MCP endpoint). Building with `default-features = false` drops non-default dependencies, and without `openapi` route handlers may use DTOs that only derive `Deserialize` |
-| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), plus `examples/secure-api` (login with per-account lockout, MFA ceremony, sessions, CSRF, refresh rotation + linked-session revocation, admin APIs/API keys, RBAC, ownership, audit log, rate limiting, an embedded Vite/React/Tailwind/shadcn-style admin panel template at `/admin`, and a read-only `/mcp` endpoint) with end-to-end tests, browser smoke script, and curl walkthrough |
+| Features | `openapi` (default), `docs` (default, requires `openapi`), `auth` (default), and optional `client` (SSRF-safe outbound HTTP), `oidc`, `mcp` (read-only MCP endpoint), `data`, `observe`, and `redis` (shared rate limiter). Building with `default-features = false` drops non-default dependencies, and without `openapi` route handlers may use DTOs that only derive `Deserialize` |
+| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), `examples/secure-api` (login with per-account lockout, MFA ceremony, sessions, CSRF, refresh rotation + linked-session revocation, admin APIs/API keys, RBAC, ownership, audit log, rate limiting, an embedded Vite/React/Tailwind/shadcn-style admin panel template at `/admin`, and a read-only `/mcp` endpoint) with end-to-end tests, browser smoke script, and curl walkthrough, plus `examples/production` (PostgreSQL, optional Redis rate limiter, session auth, security preflight, metrics/health, Docker Compose) |
 | Hardening groundwork | Fuzz target sources in `fuzz/`, Criterion in-memory baseline in `docs/benchmarks/v0.1-in-memory.md`, release checklist in `docs/release-checklist.md` |
 
 ### Cargo features
@@ -167,6 +178,15 @@ sefir = { version = "0.1", features = ["oidc"] }
 
 # Add the read-only MCP endpoint for AI coding assistants (requires openapi):
 sefir = { version = "0.1", features = ["mcp"] }
+
+# Add database helpers (SQLx pool, transactions, pagination, idempotency, ETag):
+sefir = { version = "0.1", features = ["data"] }
+
+# Add Prometheus metrics and health endpoints:
+sefir = { version = "0.1", features = ["observe"] }
+
+# Add the Redis-backed shared rate limiter:
+sefir = { version = "0.1", features = ["redis"] }
 ```
 
 With `default-features = false`, `App::openapi` and `App::docs` do not exist;
@@ -296,13 +316,13 @@ return another status (such as `204 No Content`) keep their own status.
 
 These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 
-- Remaining v0.2 work: Redis/shared rate-limit storage, multipart/streaming
-  upload limits, RFC 7239 `Forwarded` parsing, a client-IP extension for
-  handlers, ZAP/fuzz automation, and a more complete fail-closed production
-  profile (the preflight checks host allowlist, timeout, rate limit,
-  CSP/nosniff/HSTS, HTTPS detection, and docs, but not auth/config secrets or
-  debug settings yet). Request decompression is not implemented, so there is
-  no compressed-body path yet.
+- Remaining v0.2 work: multipart/streaming upload limits, ZAP baseline,
+  scheduled fuzz evidence, and a more complete fail-closed production profile
+  (the preflight checks host allowlist, timeout, rate limit, CSP/nosniff/HSTS,
+  HTTPS detection, docs/MCP, auth session/JWT/audit settings, but not arbitrary
+  config secrets or debug settings yet). Request decompression is not
+  implemented, so there is no compressed-body path yet. The Redis rate limiter has unit tests and an
+  opt-in live integration test (`REDIS_URL`) run in CI.
 - Remaining `sefir-auth` work (v0.3): a built-in MFA login helper beyond the
   `secure-api` example (durable KMS/secret-manager key lifecycle and rotation
   for `TotpSecretCipher`, recent-reauth enrollment), database/Redis-backed
@@ -312,11 +332,12 @@ These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
   gate.
   Route-level `security = "bearer"` still only documents OpenAPI metadata;
   enforcement comes from `AuthUser` extractors.
-- `sefir-data`: SQLx pools, transactions, migrations, pagination, idempotency
-  and ETag helpers; Redis adapters.
-- `sefir-observe`: Prometheus/OpenTelemetry metrics and health endpoints.
-- CLI (`new`, `dev`, `routes`, `openapi`, `doctor`, `keygen`), templates,
-  nightly fuzz jobs, network benchmarks, and the mdBook guide.
+- Remaining v0.4 work: PostgreSQL/Redis integration tests under load, and
+  OpenTelemetry export (Prometheus metrics, structured logs, and health
+  endpoints are implemented).
+- Remaining v0.5 work: mdBook guide is in `docs/book/` but is not yet built in
+  CI and every documentation code block is not yet tested; no network
+  benchmarks yet.
 - First real crates.io publication (the GitHub organization, domain, trusted
   publishing, and dependent-crate dry runs are still pending).
 - Independent security review before 1.0.
@@ -395,14 +416,20 @@ crates/
   sefir-macros/   route attributes and Validate/Schema derives
   sefir-openapi/  OpenAPI 3.1 document builder and docs HTML
   sefir-security/ security headers, CORS, host checks, limits, rate limiting
+  sefir-data/     SQLx pools, migrations, transactions, pagination, idempotency, ETag
+  sefir-observe/  Prometheus metrics, liveness and readiness endpoints
+  sefir-cli/      `sefir` CLI and embedded project templates
 examples/
   hello/          minimal validated endpoint
   todo/           in-memory CRUD with end-to-end tests
   secure-api/     login, MFA, sessions, CSRF, refresh rotation, RBAC, ownership,
                   audit, admin APIs, embedded admin UI (`admin/`), MCP endpoint
+  production/     PostgreSQL + optional Redis, session auth, security preflight,
+                  metrics/health, Docker Compose
 branding/         Sefir icon (SVG master + PNG avatar sizes)
 docs/
   adr/            architecture and policy decisions
+  book/           mdBook guide
   security/       threat model and security notes
 ```
 

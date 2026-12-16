@@ -80,8 +80,20 @@ pub use sefir_core::{
     ProblemDetails, Query, Schema, Secret, SefirState, State, Validate, Validated,
     ValidationErrors, is_valid_email, problem_type_uri, routes,
 };
+#[cfg(feature = "data")]
+pub use sefir_data::{
+    Cursor, DataError, Database, ETag, Idempotency, IdempotencyConfig, Page, PageQuery,
+    Preconditions, Tx, not_modified, sqlx, with_etag,
+};
 pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
-pub use sefir_security::{Cors, HeaderPolicy, Hsts, RateLimit, Security};
+#[cfg(feature = "observe")]
+pub use sefir_observe::{HealthCheck, HealthRegistry, HealthReport, Metrics, ObserveConfig};
+#[cfg(feature = "redis")]
+pub use sefir_security::RedisRateLimit;
+pub use sefir_security::{
+    ClientIp, Cors, HeaderPolicy, Hsts, RateLimit, RateLimitDecision, RateLimitError, RateLimiter,
+    Security,
+};
 #[cfg(feature = "client")]
 pub use sefir_security::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_ip};
 
@@ -108,10 +120,22 @@ pub mod prelude {
         ApiError, ApiResult, Json, NoContent, Path, Query, Schema, Secret, State, Validate,
         Validated,
     };
+    #[cfg(feature = "data")]
+    pub use sefir_data::{
+        Cursor, DataError, Database, ETag, Idempotency, IdempotencyConfig, Page, PageQuery,
+        Preconditions, Tx, not_modified, with_etag,
+    };
     pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
+    #[cfg(feature = "observe")]
+    pub use sefir_observe::{HealthCheck, HealthRegistry, HealthReport, Metrics, ObserveConfig};
+    #[cfg(feature = "redis")]
+    pub use sefir_security::RedisRateLimit;
     #[cfg(feature = "client")]
     pub use sefir_security::SafeHttpClient;
-    pub use sefir_security::{Cors, HeaderPolicy, Hsts, RateLimit, Security};
+    pub use sefir_security::{
+        ClientIp, Cors, HeaderPolicy, Hsts, RateLimit, RateLimitDecision, RateLimitError,
+        RateLimiter, Security,
+    };
 }
 
 /// In-memory test utilities.

@@ -95,6 +95,53 @@ impl AuthService {
         self
     }
 
+    /// Returns configuration problems that make this authentication service
+    /// unsuitable for an internet-facing production deployment.
+    ///
+    /// Reported issues include local-development session cookies (missing
+    /// `Secure` or `__Host-` prefix), JWT verification with the `typ` check
+    /// disabled or excessive clock-skew leeway, and authentication enabled
+    /// without an explicit audit sink. This is a configuration preflight, not
+    /// a substitute for a security review.
+    #[must_use]
+    pub fn production_issues(&self) -> Vec<&'static str> {
+        let mut issues = Vec::new();
+        if let Some(sessions) = &self.sessions {
+            let config = sessions.config();
+            if !config.cookie_secure {
+                issues.push(
+                    "session cookies are not marked Secure; replace SessionConfig::for_local_development() with SessionConfig::default() for production",
+                );
+            }
+            if !config.cookie_name.starts_with("__Host-") {
+                issues.push(
+                    "session cookie name does not use the __Host- prefix; use the default hardened session cookie in production",
+                );
+            }
+        }
+        if let Some(jwt) = &self.jwt {
+            let config = jwt.config();
+            if config.required_typ.is_none() {
+                issues.push(
+                    "JWT verification accepts tokens without a required typ header; keep the default typ: JWT check for production",
+                );
+            }
+            if config.leeway_secs > 300 {
+                issues.push(
+                    "JWT clock-skew leeway is greater than 300 seconds; reduce JwtConfig::leeway_secs for production",
+                );
+            }
+        }
+        if (self.sessions.is_some() || self.jwt.is_some() || self.api_keys.is_some())
+            && self.audit_sink.is_none()
+        {
+            issues.push(
+                "authentication is enabled without an audit sink; attach an AuditSink with AuthService::with_audit_sink before production",
+            );
+        }
+        issues
+    }
+
     /// Emits an application-defined audit event through the configured sink.
     pub fn emit(&self, event: AuditEvent) {
         if let Some(sink) = &self.audit_sink {
