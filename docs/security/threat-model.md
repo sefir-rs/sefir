@@ -1,6 +1,6 @@
 # Sefir Threat Model (v0.3 development)
 
-- **Version:** 1.10 (v0.3 auth core, refresh rotation + linked-session revocation, audit hooks, OIDC PKCE client, MFA helpers + challenge manager + encrypted TOTP secret storage + `secure-api` ceremony, per-account login limiter, Argon2 calibration, expanded production preflight, embedded admin panel template + admin APIs)
+- **Version:** 1.11 (v0.3 auth core, refresh rotation + linked-session revocation, audit hooks, OIDC PKCE client, MFA helpers + challenge manager + encrypted TOTP secret storage + `secure-api` ceremony, per-account login limiter, Argon2 calibration, expanded production preflight, embedded admin panel template + admin APIs, read-only MCP endpoint)
 - **Last updated:** 2026-12-16
 - **Owner:** Sefir maintainers
 - **Review trigger:** every release, and any change to extractors, validation,
@@ -167,9 +167,17 @@ exists but gaps remain), **Planned** (not present; scheduled).
   extractor runs. Refresh tokens are returned in the example's JSON bodies;
   browser clients should use HttpOnly refresh cookies once a CSRF strategy for
   the refresh endpoint exists.
+- **MCP endpoint is unauthenticated read-only metadata.** The optional
+  `mcp` feature exposes route metadata, OpenAPI, and conventions over `/mcp`
+  without handlers/state/secrets; `include_hidden` and `sefir://routes` reveal
+  hidden routes, and there is no built-in auth/tenant scoping. Keep it local or
+  protect it externally; the production preflight flags it unless
+  `allow_in_production(true)` is explicit. Hidden routes and auth requirements
+  shown in metadata do not themselves enforce access control on real requests.
 - **CORS is not access control.** It only tells browsers when cross-origin
   reads are allowed; non-browser clients ignore it, and server-side callers
-  remain governed by authentication and authorization (still absent).
+  remain governed by authentication and authorization enforced by handlers and
+  extractors.
 - **Trusted proxy scope:** only `X-Forwarded-For` and single-value
   `X-Forwarded-Proto` are parsed, and only from peers in
   `Security::trusted_proxies`. RFC 7239 `Forwarded` and other
@@ -230,6 +238,7 @@ exists but gaps remain), **Planned** (not present; scheduled).
 | SSRF client | `sefir-security` tests `blocks_private_special_and_metadata_addresses`, `allows_public_unicast_addresses`, `rejects_bad_urls_schemes_ports_hosts_and_local_targets_without_network`, `follows_validated_redirects_and_rewrites_post_on_303` | Live DNS rebinding simulation with a controllable resolver; webhook signature helper tests; periodic IP-range review |
 | Secrets | `sefir-core` `secret::tests` for redaction, serialization, deserialization, and expose round-trip | Constant-time comparison helper for auth; config dump tests once config loading exists |
 | Production preflight | `crates/sefir/tests/security.rs::production_preflight_requires_hardened_security_and_no_docs`: default-app four issues, hardened pass, trusted-proxy pass, timeout/rate-limit/CSP/nosniff/HSTS/zero-HSTS/HTTPS-detection/docs failures | Auth/config-secret and debug-setting checks once those config layers exist; test against `examples/production` |
+| MCP endpoint (`mcp` feature) | `crates/sefir/tests/mcp.rs`: initialize/version negotiation, notifications `202`, `ping`, tools/list, `list_routes` hidden/tag/method filters, `get_route` full schema/limit/params, `get_openapi`, `framework_info`, resources, prompts, protocol/tool/resource/prompt errors, invalid JSON 400, batch rejection, GET 405, custom path/instructions, `allow_in_production` preflight; `examples/secure-api` test: demo routes/admin APIs/OpenAPI exposed with hidden static assets excluded | MCP auth/RBAC hooks, client compatibility matrix, rate-limit/fuzzing of large/deep JSON-RPC payloads, explicit warning that hidden-route metadata is reachable via `include_hidden`/resource |
 | Admin panel template | `examples/secure-api` API tests: admin-role-only summary/users/sessions/refresh-families/API-keys/audit, member `403` and anonymous `401`, one-time raw key + hash-free lists, key auth on `/todos`, session/family revocation effects, audit filters/targets, secret-free audit output, embedded asset CSP/no-store/immutable/404 behavior; admin smoke script (`npm run smoke`) covers browser dialog/filter/theme/mobile/logout flows | Real persistence/user CRUD, recent-reauth gate for admin mutations, UI localization, automated CI browser run, CSP report-only monitoring and XSS review with a pentest |
 | Security headers / HSTS | `crates/sefir-security/src/lib.rs::tests::default_security_headers_are_added`, `hsts_is_only_emitted_for_https_requests` | Header audit against OWASP Secure Headers Project and a browser-facing example |
 | CORS | `crates/sefir-security/src/lib.rs::tests::cors_preflight_and_actual_requests_follow_the_allowlist`, `cors_wildcard_omits_credentials_and_echoes_star`; `crates/sefir/tests/security.rs::cors_preflight_and_actual_requests_work_through_app` | ZAP/browser preflight tests against `examples/secure-api` |

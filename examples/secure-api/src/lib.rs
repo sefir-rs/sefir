@@ -1332,4 +1332,5 @@ pub fn app() -> App {
             "Local demo of sessions, CSRF, MFA (TOTP + recovery codes), refresh rotation with reuse detection and linked-session revocation, admin panel APIs, API keys, RBAC, ownership checks, and audit events.",
         )
         .docs("/docs")
+        .mcp(McpConfig::new().server_name("Sefir Secure API Example"))
 }

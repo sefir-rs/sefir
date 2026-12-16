@@ -14,6 +14,16 @@ a phase ends when its gate is met, not when a calendar says so.
       `Validated` extractors.
 - [x] `Validate` and `Schema` derives from one set of `#[validate(...)]` rules.
 - [x] Automatic OpenAPI 3.1 and opt-in Scalar docs page.
+- [x] Read-only MCP endpoint (`mcp` feature, `App::mcp(McpConfig::new())`):
+      JSON-RPC 2.0 over `POST` with `initialize`/`ping`, tools
+      `list_routes`/`get_route`/`get_openapi`/`framework_info`, resources
+      `sefir://routes`/`sefir://openapi`/`sefir://framework`, prompt
+      `sefir_route_guide`, hidden-route filtering, custom path/instructions,
+      production preflight warning, and integration tests; enabled in
+      `examples/secure-api` at `/mcp` for AI coding assistants.
+- [ ] MCP endpoint authentication/authorization hooks (reuse `sefir-auth`
+      extractors or bearer-token config) and CI/live client compatibility
+      matrix against popular MCP clients.
 - [x] Request IDs, tracing layer, graceful shutdown, in-memory test client.
 - [x] `examples/hello` and `examples/todo` with end-to-end tests.
 - [x] Compile-fail tests for route/validation macros (`trybuild`), passing on

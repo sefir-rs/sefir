@@ -49,9 +49,13 @@
 #![doc(html_root_url = "https://docs.rs/sefir/0.1.0")]
 
 mod app;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 mod test_client;
 
 pub use app::{App, ProductionConfigError};
+#[cfg(feature = "mcp")]
+pub use mcp::McpConfig;
 #[cfg(feature = "auth")]
 pub use sefir_auth::{
     API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, Argon2Calibration, AuditAction,
@@ -83,6 +87,8 @@ pub use sefir_security::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_
 
 /// The items most applications import with `use sefir::prelude::*;`.
 pub mod prelude {
+    #[cfg(feature = "mcp")]
+    pub use crate::McpConfig;
     pub use crate::{App, routes};
     #[cfg(feature = "auth")]
     pub use sefir_auth::{

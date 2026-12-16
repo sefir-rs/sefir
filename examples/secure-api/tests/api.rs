@@ -994,6 +994,114 @@ async fn admin_spa_is_served_with_embedded_assets_and_hardened_headers() {
 }
 
 #[tokio::test]
+async fn mcp_endpoint_exposes_demo_routes_and_openapi_to_ai_coding_tools() {
+    let client = client();
+
+    let init = client
+        .post("/mcp")
+        .header("host", HOST)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }))
+        .send()
+        .await;
+    assert_eq!(init.status(), 200, "{}", init.text());
+    let init = init.json::<Value>();
+    assert_eq!(
+        init["result"]["serverInfo"]["name"],
+        "Sefir Secure API Example"
+    );
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+
+    let routes = client
+        .post("/mcp")
+        .header("host", HOST)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "list_routes", "arguments": {} }
+        }))
+        .send()
+        .await
+        .json::<Value>();
+    let routes = routes["result"]["structuredContent"]["routes"]
+        .as_array()
+        .expect("routes");
+    let keys: Vec<(&str, &str)> = routes
+        .iter()
+        .filter_map(|route| Some((route["method"].as_str()?, route["path"].as_str()?)))
+        .collect();
+    for expected in [
+        ("POST", "/auth/login"),
+        ("GET", "/todos"),
+        ("POST", "/todos"),
+        ("GET", "/admin/summary"),
+        ("POST", "/admin/api-keys"),
+        ("GET", "/admin/audit"),
+    ] {
+        assert!(
+            keys.contains(&expected),
+            "missing route {expected:?} in {keys:?}"
+        );
+    }
+    // Hidden static admin asset routes are excluded by default.
+    assert!(
+        !keys
+            .iter()
+            .any(|(_, path)| path.starts_with("/admin/assets/"))
+    );
+
+    let openapi = client
+        .post("/mcp")
+        .header("host", HOST)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "get_openapi", "arguments": {} }
+        }))
+        .send()
+        .await
+        .json::<Value>();
+    let document = &openapi["result"]["structuredContent"];
+    assert_eq!(document["openapi"], "3.1.0");
+    assert_eq!(document["info"]["title"], "Sefir Secure API Example");
+    assert!(document["paths"]["/todos"]["get"].is_object());
+    assert!(document["paths"]["/auth/login"]["post"].is_object());
+    assert!(document["paths"]["/admin/api-keys"]["post"].is_object());
+
+    let info = client
+        .post("/mcp")
+        .header("host", HOST)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "framework_info", "arguments": {} }
+        }))
+        .send()
+        .await
+        .json::<Value>();
+    let features: Vec<&str> = info["result"]["structuredContent"]["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(features.contains(&"mcp"));
+    assert!(features.contains(&"auth"));
+    assert!(features.contains(&"openapi"));
+
+    // GET is not part of the endpoint.
+    let get = client.get("/mcp").header("host", HOST).send().await;
+    assert_eq!(get.status(), 405);
+}
+
+#[tokio::test]
 async fn logout_requires_csrf_and_invalidates_the_session_cookie() {
     let client = client();
     let alice = login(&client, "alice", "alice-demo-password").await;

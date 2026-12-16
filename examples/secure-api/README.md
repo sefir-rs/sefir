@@ -27,6 +27,11 @@ authorization pieces together:
   MFA state, sessions (list/revoke), refresh-token families (list/revoke),
   API keys (list/create with one-time raw key/revoke), and audit filtering;
   issued API keys authenticate on `/todos`
+- **MCP endpoint** at `POST /mcp` for AI coding assistants (enable `mcp`
+  feature; read-only `list_routes`, `get_route`, `get_openapi`,
+  `framework_info` tools plus `sefir://` resources/prompt); a ready
+  Streamable HTTP client entry is in [`.mcp.json`](.mcp.json); see the root
+  README and ADR-0013
 - **Admin panel template** at `/admin` (React 19 + Vite + Tailwind v4 +
   shadcn-style Radix/Lucide components), embedded in the binary with strict
   self-only CSP and light/dark responsive UI; see

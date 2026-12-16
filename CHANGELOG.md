@@ -129,6 +129,17 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   detection (`assume_https(true)` or `trusted_proxies`); `trusted_proxies`
   alone is accepted as HTTPS detection. Tests cover each failure and the
   hardened/behind-proxy passing configurations.
+- Read-only MCP endpoint for AI coding assistants (`sefir` feature `mcp`,
+  `McpConfig`, `App::mcp`): JSON-RPC 2.0 Streamable HTTP over `POST` with
+  `initialize` protocol negotiation, `ping`, `tools/list`/`tools/call`
+  (`list_routes`, `get_route`, `get_openapi`, `framework_info`),
+  `resources/list`/`resources/read` (`sefir://routes`, `sefir://openapi`,
+  `sefir://framework`), `prompts/list`/`prompts/get` (`sefir_route_guide`),
+  no-store responses, hidden-route filtering, custom path/name/instructions,
+  and a production preflight warning unless `allow_in_production(true)`.
+  `examples/secure-api` mounts it at `/mcp` and exposes demo routes/OpenAPI to
+  MCP clients; integration tests cover tools, resources, prompts, filters,
+  protocol errors, custom config, and production issues (ADR-0013).
 - `TotpSecretCipher` in `sefir-auth`: XChaCha20-Poly1305 authenticated
   encryption for TOTP secrets at rest with random 24-byte nonces, subject-bound
   AAD, versioned `v1:` encoding, base64url key import/export via
@@ -174,7 +185,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
   ADR-0009 (MFA helpers and per-account login throttling), ADR-0010
   (Argon2id parameter calibration), ADR-0011 (embedded admin panel
-  template), and ADR-0012 (encrypted TOTP secret storage).
+  template), ADR-0012 (encrypted TOTP secret storage), and ADR-0013
+  (read-only MCP endpoint).
 
 ### Changed
 

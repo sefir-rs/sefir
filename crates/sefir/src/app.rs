@@ -66,6 +66,8 @@ pub struct App {
     openapi_description: Option<String>,
     #[cfg(feature = "docs")]
     docs_path: Option<String>,
+    #[cfg(feature = "mcp")]
+    mcp: Option<crate::mcp::McpConfig>,
 }
 
 impl Default for App {
@@ -90,6 +92,8 @@ impl App {
             openapi_description: None,
             #[cfg(feature = "docs")]
             docs_path: None,
+            #[cfg(feature = "mcp")]
+            mcp: None,
         }
     }
 
@@ -194,6 +198,23 @@ impl App {
         self
     }
 
+    /// Enables the read-only MCP endpoint (JSON-RPC 2.0 over HTTP `POST`).
+    ///
+    /// AI coding assistants can connect to the endpoint and inspect registered
+    /// routes, route schemas, the generated OpenAPI document, and Sefir coding
+    /// conventions. The endpoint never executes handlers or reads application
+    /// state. Available only with the `mcp` feature (which implies `openapi`).
+    ///
+    /// The endpoint is intended for development/internal use:
+    /// [`App::validate_production`] reports it unless
+    /// [`crate::McpConfig::allow_in_production`] is set explicitly.
+    #[cfg(feature = "mcp")]
+    #[must_use]
+    pub fn mcp(mut self, config: crate::mcp::McpConfig) -> Self {
+        self.mcp = Some(config);
+        self
+    }
+
     /// Returns configuration problems that make this app unsuitable for an
     /// internet-facing production deployment.
     ///
@@ -208,6 +229,16 @@ impl App {
         if self.docs_path.is_some() {
             issues.push(
                 "interactive docs are enabled; build the app without .docs(...) or protect the docs path at the edge",
+            );
+        }
+        #[cfg(feature = "mcp")]
+        if self
+            .mcp
+            .as_ref()
+            .is_some_and(|config| !config.allow_in_production)
+        {
+            issues.push(
+                "MCP endpoint is enabled for AI coding assistants; disable .mcp(...) in production or set McpConfig::allow_in_production(true) behind your own access control",
             );
         }
         issues
@@ -250,6 +281,26 @@ impl App {
     pub fn into_router(mut self) -> Router {
         let mut router = self.router;
 
+        #[cfg(feature = "mcp")]
+        let mcp_snapshot = self.mcp.take().map(|config| {
+            let (title, version, description) = match &self.openapi {
+                Some((title, version)) => (
+                    title.clone(),
+                    version.clone(),
+                    self.openapi_description.clone(),
+                ),
+                None => (
+                    "Sefir API".to_owned(),
+                    env!("CARGO_PKG_VERSION").to_owned(),
+                    None,
+                ),
+            };
+            let mut openapi_config = OpenApiConfig::new(title, version);
+            openapi_config.description = description;
+            let document = build_document(&openapi_config, &self.specs);
+            (config, self.specs.clone(), document)
+        });
+
         #[cfg(feature = "openapi")]
         if let Some((title, version)) = self.openapi.take() {
             let mut config = OpenApiConfig::new(title, version);
@@ -274,6 +325,11 @@ impl App {
                 };
                 router = router.route(&docs_path, get(docs_handler));
             }
+        }
+
+        #[cfg(feature = "mcp")]
+        if let Some((config, routes, document)) = mcp_snapshot {
+            router = crate::mcp::attach(router, config, routes, document);
         }
 
         let router = router

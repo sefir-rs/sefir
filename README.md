@@ -136,14 +136,15 @@ cargo run -p sefir-example-todo
 | Extraction | Problem-Details-returning `Json<T>`, `Validated<Json<T>>`, `Validated<Query<T>>`, `Query<T>`, `Path<T>`, and type-indexed `State<T>` |
 | Validation | `#[derive(Validate)]` with `length(min, max)`, `range(min, max)`, `email`, and `skip`; nested structs, `Option<T>`, and `Vec<T>` validation; paths follow serialized field names |
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
+| AI coding (MCP, optional `mcp` feature) | Read-only Model Context Protocol endpoint via `App::mcp(McpConfig::new())` (default `POST /mcp`): JSON-RPC `initialize`/`ping`/`tools`/`resources`/`prompts`; tools `list_routes`, `get_route` (schemas/params/limits), `get_openapi`, `framework_info`; resources `sefir://routes`, `sefir://openapi`, `sefir://framework`; hidden routes excluded by default; production preflight flags it unless `allow_in_production(true)` |
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
 | Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs (right-to-left `X-Forwarded-For`, single-value `X-Forwarded-Proto`). Feature `client`: `SafeHttpClient` with SSRF protections |
 | Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, missing global rate limit, disabled CSP/nosniff/HSTS, missing HTTPS detection (`assume_https`/`trusted_proxies`), or enabled interactive docs (preflight, not a full audit) |
 | Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`, startup calibration against a target hash duration (`PasswordHasher::calibrated`, bounded iterations); `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `Rbac` + `AuthUser`/`OptionalAuthUser` extractors with explicit role/scope/permission/ownership helpers; rotating refresh tokens with atomic consume, family revocation on reuse, and optional linked-session revocation (rotation retires the previous session; reuse revokes every linked session); structured `AuditSink` hooks for auth success/failure/CSRF events; optional `oidc` feature: OpenID Connect Authorization Code + PKCE (S256) with discovery, `SafeHttpClient`-fetched JWKS/token endpoint, state/nonce/azp/at_hash checks, and JWKS rotation retry; MFA helpers: RFC 6238 TOTP enrollment/verification with replay-step tracking, skewed-window config, `generate_totp`, 96-bit one-time recovery codes with constant-time hash lookup, `MfaChallengeManager` single-use hashed challenges, and `TotpSecretCipher` XChaCha20-Poly1305 at-rest encryption with subject-bound AAD (with a full enrollment → challenge → TOTP/recovery → session ceremony in `examples/secure-api`, where TOTP secrets are sealed with an ephemeral process key); `LoginLimiter`: hashed per-account failure lockout with bounded table |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
-| Features | `openapi` (default), `docs` (default, requires `openapi`), and `client` (optional SSRF-safe outbound HTTP). Building with `default-features = false` drops the `sefir-openapi` dependency and lets route handlers use DTOs that only derive `Deserialize` |
-| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), plus `examples/secure-api` (login with per-account lockout, MFA ceremony, sessions, CSRF, refresh rotation + linked-session revocation, admin APIs/API keys, RBAC, ownership, audit log, rate limiting, and an embedded Vite/React/Tailwind/shadcn-style admin panel template at `/admin`) with end-to-end tests, browser smoke script, and curl walkthrough |
+| Features | `openapi` (default), `docs` (default, requires `openapi`), `auth` (default), and optional `client` (SSRF-safe outbound HTTP), `oidc`, and `mcp` (read-only MCP endpoint). Building with `default-features = false` drops non-default dependencies, and without `openapi` route handlers may use DTOs that only derive `Deserialize` |
+| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), plus `examples/secure-api` (login with per-account lockout, MFA ceremony, sessions, CSRF, refresh rotation + linked-session revocation, admin APIs/API keys, RBAC, ownership, audit log, rate limiting, an embedded Vite/React/Tailwind/shadcn-style admin panel template at `/admin`, and a read-only `/mcp` endpoint) with end-to-end tests, browser smoke script, and curl walkthrough |
 | Hardening groundwork | Fuzz target sources in `fuzz/`, Criterion in-memory baseline in `docs/benchmarks/v0.1-in-memory.md`, release checklist in `docs/release-checklist.md` |
 
 ### Cargo features
@@ -163,6 +164,9 @@ sefir = { version = "0.1", features = ["client"] }
 
 # Add the OIDC Authorization Code + PKCE client (enables SafeHttpClient too):
 sefir = { version = "0.1", features = ["oidc"] }
+
+# Add the read-only MCP endpoint for AI coding assistants (requires openapi):
+sefir = { version = "0.1", features = ["mcp"] }
 ```
 
 With `default-features = false`, `App::openapi` and `App::docs` do not exist;
@@ -172,6 +176,60 @@ expansion time. Use `features = ["openapi"]` to keep the JSON spec without the
 interactive docs page. The `client` feature adds `reqwest` + rustls and exposes
 `SafeHttpClient`, `SafeHttpError`, `SafeResponse`, and `is_public_ip` through
 the prelude and crate root.
+
+## MCP endpoint for AI coding assistants
+
+Enable the optional `mcp` feature (implies `openapi`) and mount the read-only
+Model Context Protocol endpoint:
+
+```rust
+use sefir::prelude::*;
+
+let app = App::new()
+    .routes(routes![/* handlers */])
+    .openapi("My API", "1.0.0")
+    .mcp(McpConfig::new().server_name("My API (dev)")); // POST /mcp
+```
+
+`examples/secure-api` mounts it at `http://127.0.0.1:3000/mcp`. Point any MCP
+Streamable HTTP client (Claude Code, Cursor, Codex, ...) at that URL; a generic
+`.mcp.json` entry looks like:
+
+```json
+{
+  "mcpServers": {
+    "sefir": { "type": "http", "url": "http://127.0.0.1:3000/mcp" }
+  }
+}
+```
+
+- **Tools:** `list_routes` (filters: `include_hidden`, `tag`, `method`),
+  `get_route` (parameters, request/response schemas, body limit, security),
+  `get_openapi` (OpenAPI 3.1 JSON), `framework_info` (features/conventions).
+- **Resources:** `sefir://routes`, `sefir://openapi`, `sefir://framework`
+  (Markdown guide). **Prompt:** `sefir_route_guide` (optional `task`).
+- **Transport:** JSON-RPC 2.0 over `POST` with `application/json` responses
+  (`Cache-Control: no-store`); notifications such as
+  `notifications/initialized` return `202`. No SSE stream is offered, so `GET`
+  returns Problem Details `405`.
+- **Quick check:**
+
+  ```bash
+  curl -s http://127.0.0.1:3000/mcp \
+    -H 'content-type: application/json' \
+    -H 'accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+  ```
+
+- **Safety:** the endpoint is read-only metadata. It never executes handlers,
+  never reads application state, and returns no secrets. Hidden routes are
+  excluded from `list_routes` unless requested. It is meant for local
+  development or an internally protected deployment:
+  `App::validate_production()` flags `.mcp(...)` unless
+  `McpConfig::allow_in_production(true)` is set explicitly (pair it with edge
+  auth, network policy, or a separate internal listener). Standard security
+  middleware limits still apply. See
+  [ADR-0013](docs/adr/0013-mcp-endpoint.md).
 
 ## Authentication quick tour
 
@@ -341,7 +399,7 @@ examples/
   hello/          minimal validated endpoint
   todo/           in-memory CRUD with end-to-end tests
   secure-api/     login, MFA, sessions, CSRF, refresh rotation, RBAC, ownership,
-                  audit, admin APIs, and the embedded admin UI (`admin/`)
+                  audit, admin APIs, embedded admin UI (`admin/`), MCP endpoint
 branding/         Sefir icon (SVG master + PNG avatar sizes)
 docs/
   adr/            architecture and policy decisions

@@ -216,6 +216,16 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   `X-CSRF-Token`, stores the CSRF token only in memory/`sessionStorage`, and
   discards the refresh token. Browser smoke script covers the dialog/audit/
   theme/mobile/logout flows.
+- **MCP endpoint (`mcp` feature, opt-in via `App::mcp`):** read-only
+  JSON-RPC 2.0 Model Context Protocol over `POST` exposing registered route
+  metadata, schemas, OpenAPI document, and Sefir conventions to AI coding
+  assistants. Never executes handlers, reads application state, or returns
+  secrets; hidden routes are excluded from `list_routes` by default (the
+  `sefir://routes` resource and `include_hidden` reveal them). Responses are
+  `Cache-Control: no-store`; invalid JSON returns HTTP 400 JSON-RPC parse
+  error. `App::validate_production()` flags the endpoint unless
+  `McpConfig::allow_in_production(true)` is set behind explicit external
+  access control; body/URI/timeout/rate-limit/header middleware still applies.
 - **Secure API example:** `examples/secure-api` combines login, session cookie,
   CSRF enforcement, refresh rotation with reuse detection, RBAC, ownership
   checks, audit log access, and the security middleware; its end-to-end tests
@@ -274,6 +284,12 @@ internet-facing hardened software:
   attacker can lock a known account for the lockout window (account-lockout
   denial of service); tune window/lockout or add risk-based challenges as
   needed. Multi-instance deployments need shared counters.
+- The optional MCP endpoint has no built-in authentication or tenant scoping;
+  it exposes route/schema metadata (including hidden routes via
+  `include_hidden`/`sefir://routes`) to anyone who can reach it. Keep it local
+  or protect it at the edge/network layer, and leave it disabled in production
+  unless `allow_in_production(true)` is intentional. It does not verify that
+  handlers enforce authorization.
 - The admin panel is a demo/reference template: accounts and stores are
   in-memory, demo passwords are public, there is no recent-reauth gate for
   issuing API keys or revoking sessions, there is no user CRUD/pagination, and

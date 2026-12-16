@@ -30,6 +30,8 @@ client = ["sefir-security/client"]
 auth = ["dep:sefir-auth"]
 # OpenID Connect Authorization Code + PKCE client (enables `auth` and SafeHttpClient).
 oidc = ["auth", "sefir-auth/oidc"]
+# Read-only Model Context Protocol endpoint (`/mcp`) for AI coding assistants.
+mcp = ["openapi"]
 
 [dependencies]
 axum.workspace = true
