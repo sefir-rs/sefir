@@ -18,9 +18,10 @@
 //! 5. Todos are owned by their creator; non-owners get `404` so existence is
 //!    not disclosed. `admin` can audit recent auth events.
 //!
-//! MFA secrets are kept in plaintext memory here only to keep the demo
-//! self-contained; a real deployment must encrypt them at rest and require
-//! recent re-authentication before enrollment.
+//! MFA secrets are sealed with `TotpSecretCipher` (XChaCha20-Poly1305, bound to
+//! the account subject) using an ephemeral per-process key; a real deployment
+//! must persist/load the key from a secret manager or KMS, plan key rotation
+//! re-encryption, and require recent re-authentication before enrollment.
 //!
 //! Demo accounts (never use these passwords anywhere real):
 //! `alice` / `alice-demo-password` (member), `bob` / `bob-demo-password`
@@ -93,7 +94,7 @@ struct MfaVerifyInput {
 
 #[derive(Clone)]
 struct MfaFactor {
-    secret_base32: String,
+    sealed_secret: String,
     last_used_step: Option<u64>,
     recovery_hashes: Vec<String>,
 }
@@ -214,6 +215,7 @@ struct DemoState {
     mfa_challenges: MfaChallengeManager,
     mfa_factors: Arc<RwLock<HashMap<String, MfaFactor>>>,
     totp_config: TotpConfig,
+    mfa_cipher: TotpSecretCipher,
     audit: Arc<MemoryAuditSink>,
     rbac: Rbac,
     todos: Arc<RwLock<BTreeMap<Uuid, StoredTodo>>>,
@@ -438,12 +440,16 @@ async fn enroll_mfa(
     let enrollment = enroll_totp(state.totp_config, "Sefir Secure API Example", &subject)
         .map_err(ApiError::internal_from)?;
     let secret = enrollment.secret_base32.clone();
+    let sealed_secret = state
+        .mfa_cipher
+        .seal(&subject, &secret)
+        .map_err(ApiError::internal_from)?;
     let otpauth_url = enrollment.otpauth_url.clone();
     let recovery_plain = enrollment.recovery_codes.codes().to_vec();
     factors.insert(
         subject.clone(),
         MfaFactor {
-            secret_base32: secret.clone(),
+            sealed_secret,
             last_used_step: None,
             recovery_hashes: enrollment.recovery_codes.hashes().to_vec(),
         },
@@ -521,18 +527,21 @@ async fn verify_mfa(
         let looks_like_totp = code.len() == usize::from(state.totp_config.digits)
             && code.bytes().all(|byte| byte.is_ascii_digit());
         if looks_like_totp {
-            match verify_totp(
-                &factor.secret_base32,
-                code,
-                state.totp_config,
-                SystemTime::now(),
-                factor.last_used_step,
-            ) {
-                Ok(Some(step)) => {
-                    factor.last_used_step = Some(step);
-                    true
-                }
-                Ok(None) | Err(_) => false,
+            match state.mfa_cipher.open(&subject, &factor.sealed_secret) {
+                Ok(secret) => match verify_totp(
+                    secret.expose_secret(),
+                    code,
+                    state.totp_config,
+                    SystemTime::now(),
+                    factor.last_used_step,
+                ) {
+                    Ok(Some(step)) => {
+                        factor.last_used_step = Some(step);
+                        true
+                    }
+                    Ok(None) | Err(_) => false,
+                },
+                Err(_) => false,
             }
         } else if let Some(index) = find_recovery_code(&factor.recovery_hashes, code) {
             factor.recovery_hashes.remove(index);
@@ -1254,6 +1263,7 @@ pub fn app() -> App {
     let audit = Arc::new(MemoryAuditSink::new());
     let throttle = LoginLimiter::default_limiter();
     let mfa_challenges = MfaChallengeManager::default_manager();
+    let mfa_cipher = TotpSecretCipher::generate().expect("MFA secret cipher");
     let rbac = Rbac::new()
         .grant("member", "todos:read")
         .grant("member", "todos:write")
@@ -1276,6 +1286,7 @@ pub fn app() -> App {
         mfa_challenges,
         mfa_factors: Arc::new(RwLock::new(HashMap::new())),
         totp_config: TotpConfig::default(),
+        mfa_cipher,
         audit,
         rbac,
         todos: Arc::new(RwLock::new(BTreeMap::new())),

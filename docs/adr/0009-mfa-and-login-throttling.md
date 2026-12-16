@@ -45,8 +45,10 @@ storing raw account identifiers or secrets in memory.
   `consume` removes the challenge atomically before factor verification so a
   failed code cannot reuse the same challenge and parallel brute force requires
   restarting login.
-- Applications own storage of the TOTP secret (encrypted at rest), the last
-  used step, and recovery-code hashes. There is no built-in login endpoint;
+- `TotpSecretCipher` (ADR-0012) provides XChaCha20-Poly1305 authenticated
+  encryption for TOTP secrets at rest with subject-bound AAD; applications own
+  the key lifecycle (secret manager/KMS, rotation) as well as the last used
+  step and recovery-code hashes. There is no built-in login endpoint;
   `examples/secure-api` composes these helpers into a complete ceremony:
   authenticated `POST /auth/mfa/enroll` (CSRF-protected, duplicate enrollment
   rejected with `409 mfa_already_enrolled`), `POST /auth/login` returning a
@@ -54,6 +56,8 @@ storing raw account identifiers or secrets in memory.
   `POST /auth/mfa/verify` accepting a TOTP code (6 digits) or recovery code
   (normalized, one-time), consuming the challenge first, enforcing
   `LoginLimiter`, and creating the session + refresh family only on success.
+  Enrollment seals the TOTP secret with `TotpSecretCipher` (ephemeral demo
+  key) and verification decrypts it with the account subject as AAD.
   It emits `mfa_enrolled`, `mfa_challenge_issued`, `mfa_verified`,
   `mfa_failed`, and `login_succeeded` audit events without secrets.
 

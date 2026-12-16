@@ -149,9 +149,14 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       cookie, `/auth/mfa/verify` accepts TOTP or recovery codes with replay
       prevention, consumes the challenge before verification, and integrates
       throttle and audit events.
+- [x] Encrypted TOTP secret storage helper: `TotpSecretCipher`
+      (XChaCha20-Poly1305, random 24-byte nonce, subject-bound AAD, versioned
+      format, redacted/zeroized keys, tamper/wrong-key/wrong-subject tests),
+      wired into `examples/secure-api` MFA enrollment/verification.
 - [ ] Built-in MFA framework helpers beyond the example; DB/Redis-backed
       session, refresh, and API-key stores; durable production audit sink;
-      encrypted TOTP secret storage and recent-reauth enrollment flow.
+      persistent KMS/secret-manager key lifecycle and rotation for TOTP
+      secrets; recent-reauth enrollment/admin flow.
 - [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,
       `issue_with_session`/`rotate_with_session`, linked session ids on refresh
       records, previous-session revocation on rotation, and revocation of every

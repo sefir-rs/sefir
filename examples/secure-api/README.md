@@ -131,11 +131,12 @@ Notes:
 - Logout revokes the current session; clients must discard their refresh token.
   Revoking a refresh family on logout-all is available through
   `RefreshTokenManager::revoke_family`.
-- The MFA demo stores TOTP secrets in plaintext memory, does not require recent
-  re-authentication for enrollment, and keeps challenges in-process. Production
-  apps must encrypt secrets at rest, use a shared challenge store with atomic
-  consume and recovery-code removal, and consider requiring MFA for sensitive
-  roles.
+- The MFA demo seals TOTP secrets with `TotpSecretCipher` using an ephemeral
+  per-process key, does not require recent re-authentication for enrollment,
+  and keeps challenges in-process. Production apps must persist/load the
+  encryption key from a secret manager or KMS, plan rotation re-encryption, use
+  a shared challenge store with atomic consume and recovery-code removal, and
+  consider requiring MFA for sensitive roles.
 - For production, replace in-memory stores with database-backed
   `SessionStore`/`RefreshTokenStore` implementations, use
   `SessionConfig::default()` (secure `__Host-` cookies) behind HTTPS, configure

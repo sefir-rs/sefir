@@ -63,8 +63,8 @@ pub use sefir_auth::{
     MfaChallengeConfig, MfaChallengeManager, NoopAuditSink, OptionalAuthUser, PasswordHasher, Rbac,
     RecoveryCodes, RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord,
     RefreshTokenStore, SessionConfig, SessionManager, SessionRecord, SessionStore, TokenClaims,
-    TotpAlgorithm, TotpConfig, TotpEnrollment, enroll_totp, find_recovery_code, generate_totp,
-    verify_totp,
+    TotpAlgorithm, TotpConfig, TotpEnrollment, TotpSecretCipher, enroll_totp, find_recovery_code,
+    generate_totp, verify_totp,
 };
 #[cfg(feature = "oidc")]
 pub use sefir_auth::{
@@ -93,8 +93,8 @@ pub mod prelude {
         MemoryRefreshTokenStore, MemorySessionStore, MfaChallengeConfig, MfaChallengeManager,
         OptionalAuthUser, PasswordHasher, Rbac, RecoveryCodes, RefreshConfig, RefreshRotation,
         RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig, SessionManager,
-        SessionRecord, SessionStore, TotpAlgorithm, TotpConfig, TotpEnrollment, enroll_totp,
-        find_recovery_code, generate_totp, verify_totp,
+        SessionRecord, SessionStore, TotpAlgorithm, TotpConfig, TotpEnrollment, TotpSecretCipher,
+        enroll_totp, find_recovery_code, generate_totp, verify_totp,
     };
     #[cfg(feature = "oidc")]
     pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};

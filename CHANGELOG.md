@@ -129,6 +129,13 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   detection (`assume_https(true)` or `trusted_proxies`); `trusted_proxies`
   alone is accepted as HTTPS detection. Tests cover each failure and the
   hardened/behind-proxy passing configurations.
+- `TotpSecretCipher` in `sefir-auth`: XChaCha20-Poly1305 authenticated
+  encryption for TOTP secrets at rest with random 24-byte nonces, subject-bound
+  AAD, versioned `v1:` encoding, base64url key import/export via
+  `Secret<String>`, redacted `Debug`, zeroized key material, and tests for
+  round-trip, nonce uniqueness, subject/key binding, tampering, malformed
+  inputs, and key parsing. `examples/secure-api` now seals TOTP secrets at rest
+  with an ephemeral process key and decrypts only during verification.
 - Admin panel template embedded in `examples/secure-api` at `/admin`:
   React 19 + Vite + Tailwind CSS v4 + shadcn-style components on Radix Dialog
   with Lucide icons and the Sefir brand mark; login + MFA challenge screen,
@@ -166,8 +173,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
 - ADR-0005 (trusted proxy model), ADR-0006 (SSRF-safe HTTP client),
   ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
   ADR-0009 (MFA helpers and per-account login throttling), ADR-0010
-  (Argon2id parameter calibration), and ADR-0011 (embedded admin panel
-  template).
+  (Argon2id parameter calibration), ADR-0011 (embedded admin panel
+  template), and ADR-0012 (encrypted TOTP secret storage).
 
 ### Changed
 

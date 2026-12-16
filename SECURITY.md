@@ -182,7 +182,12 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   tests; `MfaChallengeManager` issues single-use challenge tokens (only
   SHA-256 hashes stored, 5-minute default TTL, 100,000-challenge bound, fails
   closed when full) and consumes them atomically before factor verification.
-  Invalid secret/config never panics.
+  Invalid secret/config never panics. `TotpSecretCipher` seals TOTP secrets at
+  rest with XChaCha20-Poly1305 using a fresh 24-byte nonce and subject-bound
+  associated data (`v1:` base64url format); keys are generated or loaded from
+  base64, exported only as `Secret<String>`, redacted from Debug, and zeroized.
+  Tampered, wrong-key, wrong-subject, and malformed values return errors
+  without secret material.
 - **MFA login ceremony (`examples/secure-api`):** authenticated
   `POST /auth/mfa/enroll` returns secret, `otpauth://` URL, and 10 recovery
   codes once; subsequent `POST /auth/login` returns a challenge with no
@@ -256,10 +261,11 @@ internet-facing hardened software:
   provided, and `examples/secure-api` demonstrates the complete password →
   MFA challenge → TOTP/recovery → session ceremony. There is no built-in
   framework login endpoint; the flow lives in example handlers. The example
-  keeps TOTP secrets in plaintext memory and does not require recent
-  re-authentication for enrollment; real applications must encrypt secrets at
-  rest and own atomic consumption of recovery codes and `last_used_step` in
-  their store. `MfaChallengeManager` is in-memory and process-local; a
+  seals TOTP secrets with `TotpSecretCipher` using an ephemeral per-process
+  key and does not require recent re-authentication for enrollment; real
+  applications must persist/load the key from a secret manager or KMS, plan
+  rotation re-encryption, and own atomic consumption of recovery codes and
+  `last_used_step` in their store. `MfaChallengeManager` is in-memory and process-local; a
   multi-instance deployment needs a shared store with the same atomic consume
   semantics. MFA is opt-in per enrolled user; the example does not force
   enrollment.

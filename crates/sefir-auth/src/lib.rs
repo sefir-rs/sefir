@@ -19,6 +19,7 @@ mod refresh;
 mod service;
 mod session;
 mod throttle;
+mod totp_cipher;
 
 pub use api_key::{
     API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, IssuedApiKey, MemoryApiKeyStore,
@@ -51,3 +52,4 @@ pub use session::{
     SessionManager, SessionRecord, SessionStore,
 };
 pub use throttle::{LoginDecision, LoginLimiter, LoginLimiterConfig};
+pub use totp_cipher::TotpSecretCipher;
