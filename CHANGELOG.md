@@ -134,6 +134,12 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   constant-time comparison on every MCP request; failures return `401`
   Problem Details with `WWW-Authenticate: Bearer`; tests cover missing,
   malformed, wrong, and valid tokens plus notifications.
+- Redis-backed auth stores (`sefir-auth` feature `redis-store`, facade
+  `redis-auth`): `RedisSessionStore`, `RedisRefreshTokenStore`,
+  `RedisApiKeyStore` with hashed-only records, atomic Lua touch/consume/
+  revoke/family-session scripts without rewriting JSON arrays, duplicate
+  rejection, HSETNX API keys, prefix config, ConnectionManager and live Redis
+  integration test (ADR-0017).
 - Durable audit sink: `FileAuditSink`/`AuditFileReport` in `sefir-auth`
   (append-only JSON Lines, HMAC-SHA256 chained records, verified reopen,
   constant-time MAC checks, fail-closed writes and health, 0600 creation,
@@ -216,7 +222,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   (Argon2id parameter calibration), ADR-0011 (embedded admin panel
   template), ADR-0012 (encrypted TOTP secret storage), ADR-0013 (read-only
   MCP endpoint), ADR-0014 (bounded multipart uploads), ADR-0015 (recent
-  re-authentication), and ADR-0016 (durable tamper-evident audit sink).
+  re-authentication), ADR-0016 (durable tamper-evident audit sink), and
+  ADR-0017 (Redis-backed auth stores).
 
 ### Added
 

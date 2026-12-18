@@ -191,9 +191,14 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       with HMAC-SHA256 chain, sequence and previous-HMAC binding, fail-closed
       open/verification and write health, 0600 creation, `Secret` key,
       independent `verify_file` tail anchor, docs/tests (ADR-0016).
-- [ ] Built-in MFA framework helpers beyond the example; DB/Redis-backed
-      session, refresh, and API-key stores; shared recent-auth store; key
-      rotation/batched forwarding for audit files; persistent
+- [x] Redis-backed session, refresh-token, and API-key stores
+      (`sefir-auth` feature `redis-store`, facade `redis-auth`):
+      `RedisSessionStore`, `RedisRefreshTokenStore`, `RedisApiKeyStore` with
+      hashed records, atomic Lua mutations, duplicate rejection, prefix
+      config, ConnectionManager, and live Redis integration test.
+- [ ] Built-in MFA framework helpers beyond the example; SQLx/PostgreSQL
+      auth stores; Redis cleanup jobs and shared recent-auth/limiter stores;
+      audit file key rotation/batched forwarding; persistent
       KMS/secret-manager key lifecycle and rotation for TOTP secrets.
 - [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,
       `issue_with_session`/`rotate_with_session`, linked session ids on refresh

@@ -336,7 +336,14 @@ internet-facing hardened software:
   handlers); sessions created independently of `RefreshTokenManager` are not
   tracked. A custom `RefreshTokenStore` must implement `family_session_ids`
   and a custom `SessionStore` must implement `delete_by_id` for linked
-  revocation to work. `FileAuditSink` is a durable tamper-evident single-file
+  revocation to work. Optional `redis-store`/`redis-auth` features provide
+  `RedisSessionStore`, `RedisRefreshTokenStore`, and `RedisApiKeyStore` with
+  hashed records, atomic Lua mutations (`touch`, consume, revoke/family wipe),
+  duplicate-hash rejection, HSETNX API-key inserts, prefix-scoped keys, and
+  ConnectionManager; multi-key scripts assume one Redis primary/shared slot,
+  records have no per-record TTL (run cleanup for expired records), and Redis
+  TLS/auth hardening is an operator responsibility. SQLx auth stores and shared
+  recent-auth/limit-lockout storage are still pending. `FileAuditSink` is a durable tamper-evident single-file
   sink (one writer process per file; tail anchor externally for truncation
   detection; rotate by starting a new file/key); `MemoryAuditSink` is for
   tests/demos, and no batched/remote audit collector ships yet.

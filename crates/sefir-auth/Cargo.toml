@@ -20,6 +20,9 @@ default = []
 # OAuth2 / OpenID Connect Authorization Code + PKCE client. Adds the
 # SSRF-safe HTTP client for discovery, JWKS, and token requests.
 oidc = ["dep:sefir-security", "dep:url"]
+# Redis-backed session, refresh-token, and API-key stores for multi-instance
+# deployments. Multi-key Lua scripts assume a single Redis primary/shared slot.
+redis-store = ["dep:redis"]
 
 [dependencies]
 argon2 = "0.6.0"
@@ -32,6 +35,7 @@ getrandom = "0.4.4"
 hmac = "0.13.0"
 http.workspace = true
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
+redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager", "script"], optional = true }
 sefir-core.workspace = true
 sefir-security = { workspace = true, optional = true, features = ["client"] }
 serde.workspace = true

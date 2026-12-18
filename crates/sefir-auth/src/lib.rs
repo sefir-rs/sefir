@@ -17,6 +17,8 @@ pub mod oidc;
 mod password;
 mod rbac;
 mod recent_auth;
+#[cfg(feature = "redis-store")]
+mod redis_store;
 mod refresh;
 mod service;
 mod session;
@@ -46,6 +48,8 @@ pub use password::{
 };
 pub use rbac::{AuthContext, AuthMethod, Rbac};
 pub use recent_auth::RecentAuth;
+#[cfg(feature = "redis-store")]
+pub use redis_store::{RedisApiKeyStore, RedisRefreshTokenStore, RedisSessionStore};
 pub use refresh::{
     IssuedRefreshToken, IssuedSessionTokens, LinkedRefreshRotation, MemoryRefreshTokenStore,
     RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore,

@@ -38,6 +38,8 @@ observe = ["dep:sefir-observe"]
 data = ["dep:sefir-data"]
 # Redis-backed shared rate limiting (implies the security middleware feature).
 redis = ["sefir-security/redis"]
+# Redis-backed session, refresh-token, and API-key stores (implies auth).
+redis-auth = ["auth", "sefir-auth/redis-store"]
 
 [dependencies]
 axum.workspace = true

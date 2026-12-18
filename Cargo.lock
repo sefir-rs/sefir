@@ -2399,6 +2399,7 @@ dependencies = [
  "hmac 0.13.0",
  "http",
  "jsonwebtoken",
+ "redis",
  "sefir-core",
  "sefir-security",
  "serde",

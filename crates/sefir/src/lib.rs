@@ -75,6 +75,8 @@ pub use sefir_auth::{
     Audience, IdTokenClaims, OidcAuthorization, OidcClient, OidcClientBuilder, OidcError,
     OidcIdentity, OidcLoginTransaction, OidcProviderMetadata,
 };
+#[cfg(feature = "redis-auth")]
+pub use sefir_auth::{RedisApiKeyStore, RedisRefreshTokenStore, RedisSessionStore};
 pub use sefir_core::{
     ApiError, ApiResult, FieldError, Json, Method, Multipart, MultipartField, MultipartLimits,
     NoContent, PROBLEM_TYPE_BASE, Path, ProblemDetails, Query, Schema, Secret, SefirState, State,
@@ -117,6 +119,8 @@ pub mod prelude {
     };
     #[cfg(feature = "oidc")]
     pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};
+    #[cfg(feature = "redis-auth")]
+    pub use sefir_auth::{RedisApiKeyStore, RedisRefreshTokenStore, RedisSessionStore};
     pub use sefir_core::{
         ApiError, ApiResult, Json, Multipart, MultipartField, MultipartLimits, NoContent, Path,
         Query, Schema, Secret, State, Validate, Validated,

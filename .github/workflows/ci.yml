@@ -152,6 +152,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: cargo test -p sefir-data --test postgres --locked
       - run: cargo test -p sefir-security --features redis --lib redis_limiter_enforces_limit_against_live_server -- --ignored --locked
+      - run: cargo test -p sefir-auth --features redis-store --lib redis_stores_roundtrip_and_atomic_operations -- --ignored --locked
+      - run: cargo check -p sefir --features redis-auth --locked
 
   docs:
     name: Rustdoc
