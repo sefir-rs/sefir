@@ -63,12 +63,13 @@ pub use sefir_auth::{
     AuthService, AuthUser, CSRF_HEADER, DecodingKey, EncodingKey, FileAuditSink, IssuedApiKey,
     IssuedMfaChallenge, IssuedRefreshToken, IssuedSession, IssuedSessionTokens, JwtAlgorithm,
     JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, LinkedRefreshRotation, LoginDecision,
-    LoginLimiter, LoginLimiterConfig, MemoryApiKeyStore, MemoryAuditSink, MemoryRefreshTokenStore,
-    MemorySessionStore, MfaChallenge, MfaChallengeConfig, MfaChallengeManager, NoopAuditSink,
-    OptionalAuthUser, PasswordHasher, Rbac, RecentAuth, RecoveryCodes, RefreshConfig,
-    RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig,
-    SessionManager, SessionRecord, SessionStore, TokenClaims, TotpAlgorithm, TotpConfig,
-    TotpEnrollment, TotpSecretCipher, enroll_totp, find_recovery_code, generate_totp, verify_totp,
+    LoginLimiter, LoginLimiterConfig, LoginThrottle, MemoryApiKeyStore, MemoryAuditSink,
+    MemoryRefreshTokenStore, MemorySessionStore, MfaChallenge, MfaChallengeConfig,
+    MfaChallengeManager, NoopAuditSink, OptionalAuthUser, PasswordHasher, Rbac, RecentAuth,
+    RecentAuthStore, RecoveryCodes, RefreshConfig, RefreshRotation, RefreshTokenManager,
+    RefreshTokenRecord, RefreshTokenStore, SessionConfig, SessionManager, SessionRecord,
+    SessionStore, TokenClaims, TotpAlgorithm, TotpConfig, TotpEnrollment, TotpSecretCipher,
+    enroll_totp, find_recovery_code, generate_totp, verify_totp,
 };
 #[cfg(feature = "postgres-auth")]
 pub use sefir_auth::{
@@ -81,7 +82,9 @@ pub use sefir_auth::{
     OidcIdentity, OidcLoginTransaction, OidcProviderMetadata,
 };
 #[cfg(feature = "redis-auth")]
-pub use sefir_auth::{RedisApiKeyStore, RedisRefreshTokenStore, RedisSessionStore};
+pub use sefir_auth::{
+    RedisApiKeyStore, RedisLoginLimiter, RedisRecentAuth, RedisRefreshTokenStore, RedisSessionStore,
+};
 pub use sefir_core::{
     ApiError, ApiResult, FieldError, Json, Method, Multipart, MultipartField, MultipartLimits,
     NoContent, PROBLEM_TYPE_BASE, Path, ProblemDetails, Query, Schema, Secret, SefirState, State,
@@ -114,13 +117,13 @@ pub mod prelude {
         ApiKeyManager, ApiKeyRecord, Argon2Calibration, AuditAction, AuditEvent, AuditFileReport,
         AuditOutcome, AuditSink, AuthMethod, AuthService, AuthUser, CSRF_HEADER, EncodingKey,
         FileAuditSink, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier,
-        LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig, MemoryApiKeyStore,
-        MemoryAuditSink, MemoryRefreshTokenStore, MemorySessionStore, MfaChallengeConfig,
-        MfaChallengeManager, OptionalAuthUser, PasswordHasher, Rbac, RecentAuth, RecoveryCodes,
-        RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore,
-        SessionConfig, SessionManager, SessionRecord, SessionStore, TotpAlgorithm, TotpConfig,
-        TotpEnrollment, TotpSecretCipher, enroll_totp, find_recovery_code, generate_totp,
-        verify_totp,
+        LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig, LoginThrottle,
+        MemoryApiKeyStore, MemoryAuditSink, MemoryRefreshTokenStore, MemorySessionStore,
+        MfaChallengeConfig, MfaChallengeManager, OptionalAuthUser, PasswordHasher, Rbac,
+        RecentAuth, RecentAuthStore, RecoveryCodes, RefreshConfig, RefreshRotation,
+        RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig, SessionManager,
+        SessionRecord, SessionStore, TotpAlgorithm, TotpConfig, TotpEnrollment, TotpSecretCipher,
+        enroll_totp, find_recovery_code, generate_totp, verify_totp,
     };
     #[cfg(feature = "oidc")]
     pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};
@@ -129,7 +132,10 @@ pub mod prelude {
         PostgresApiKeyStore, PostgresRefreshTokenStore, PostgresSessionStore, ensure_auth_schema,
     };
     #[cfg(feature = "redis-auth")]
-    pub use sefir_auth::{RedisApiKeyStore, RedisRefreshTokenStore, RedisSessionStore};
+    pub use sefir_auth::{
+        RedisApiKeyStore, RedisLoginLimiter, RedisRecentAuth, RedisRefreshTokenStore,
+        RedisSessionStore,
+    };
     pub use sefir_core::{
         ApiError, ApiResult, Json, Multipart, MultipartField, MultipartLimits, NoContent, Path,
         Query, Schema, Secret, State, Validate, Validated,

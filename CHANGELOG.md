@@ -134,6 +134,13 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   constant-time comparison on every MCP request; failures return `401`
   Problem Details with `WWW-Authenticate: Bearer`; tests cover missing,
   malformed, wrong, and valid tokens plus notifications.
+- Auth-store cleanup and shared state: `purge_expired[_at]` for
+  `RedisSessionStore`/`RedisRefreshTokenStore`/`RedisApiKeyStore` and
+  `PostgresSessionStore`/`PostgresRefreshTokenStore`/`PostgresApiKeyStore`;
+  async `RecentAuthStore`/`LoginThrottle` traits implemented for in-memory
+  helpers and new `RedisRecentAuth`/`RedisLoginLimiter` (Redis TTL recent-auth
+  windows; Lua + Redis TIME lockout with hashed normalized accounts, TTL,
+  expiry reset, success clearing); live Redis/PostgreSQL tests (ADR-0019).
 - PostgreSQL/SQLx-backed auth stores (`sefir-auth` feature `sqlx-store`,
   facade `postgres-auth`): `PostgresSessionStore`,
   `PostgresRefreshTokenStore`, `PostgresApiKeyStore` reusing `sefir-data`'s
@@ -230,8 +237,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   template), ADR-0012 (encrypted TOTP secret storage), ADR-0013 (read-only
   MCP endpoint), ADR-0014 (bounded multipart uploads), ADR-0015 (recent
   re-authentication), ADR-0016 (durable tamper-evident audit sink), and
-  ADR-0017 (Redis-backed auth stores), and ADR-0018 (PostgreSQL/SQLx auth
-  stores).
+  ADR-0017 (Redis-backed auth stores), ADR-0018 (PostgreSQL/SQLx auth
+  stores), and ADR-0019 (auth-store cleanup and shared state).
 
 ### Added
 

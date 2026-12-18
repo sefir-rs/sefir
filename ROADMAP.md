@@ -202,10 +202,17 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       `PostgresApiKeyStore`, embedded schema/`ensure_auth_schema`, parameterized
       SQL, conditional-update atomicity, and live PostgreSQL integration test
       (ADR-0018).
-- [ ] Built-in MFA framework helpers beyond the example; Redis/PostgreSQL
-      expired-record cleanup jobs and shared recent-auth/limiter stores;
-      audit file key rotation/batched forwarding; persistent
-      KMS/secret-manager key lifecycle and rotation for TOTP secrets.
+- [x] Auth-store cleanup and shared-state backends: `purge_expired[_at]` for
+      Redis/PostgreSQL session, refresh-token, and API-key stores; async
+      `RecentAuthStore` and `LoginThrottle` traits with `RecentAuth`/
+      `LoginLimiter` adapters plus `RedisRecentAuth` and `RedisLoginLimiter`
+      (Lua/Redis TIME lockout, hashed account keys, TTL), live Redis and
+      PostgreSQL tests (ADR-0019).
+- [ ] Built-in MFA framework helpers beyond the example; scheduled cleanup
+      jobs in the production template; wiring shared Redis recent-auth/login
+      throttle into examples; audit file key rotation/batched forwarding;
+      persistent KMS/secret-manager key lifecycle and rotation for TOTP
+      secrets.
 - [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,
       `issue_with_session`/`rotate_with_session`, linked session ids on refresh
       records, previous-session revocation on rotation, and revocation of every

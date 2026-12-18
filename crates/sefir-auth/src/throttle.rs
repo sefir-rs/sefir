@@ -10,7 +10,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+
 use crate::crypto::sha256;
+use crate::error::AuthError;
 
 const MAX_TRACKED_ACCOUNTS: usize = 100_000;
 const KEY_DOMAIN: &[u8] = b"sefir-login-limiter-v1:";
@@ -50,7 +53,7 @@ impl Default for LoginLimiterConfig {
 }
 
 impl LoginLimiterConfig {
-    fn validate(&self) -> Result<(), crate::AuthError> {
+    pub(crate) fn validate(&self) -> Result<(), crate::AuthError> {
         if self.max_failures == 0 {
             return Err(crate::AuthError::Config(
                 "max_failures must be positive".to_owned(),
@@ -76,6 +79,37 @@ struct Entry {
 struct State {
     accounts: HashMap<[u8; 32], Entry>,
     last_prune: Instant,
+}
+
+/// Async abstraction for per-account login throttling/lockout.
+///
+/// Built-in [`LoginLimiter`] is process-local; with `redis-store`,
+/// [`crate::RedisLoginLimiter`] shares lockout state across instances.
+#[async_trait]
+pub trait LoginThrottle: Send + Sync {
+    /// Checks whether an attempt for `account` may proceed.
+    async fn check(&self, account: &str) -> Result<LoginDecision, AuthError>;
+    /// Records a failed attempt for `account`.
+    async fn record_failure(&self, account: &str) -> Result<(), AuthError>;
+    /// Clears failures/lockout after a successful login.
+    async fn record_success(&self, account: &str) -> Result<(), AuthError>;
+}
+
+#[async_trait]
+impl LoginThrottle for LoginLimiter {
+    async fn check(&self, account: &str) -> Result<LoginDecision, AuthError> {
+        Ok(LoginLimiter::check(self, account))
+    }
+
+    async fn record_failure(&self, account: &str) -> Result<(), AuthError> {
+        LoginLimiter::record_failure(self, account);
+        Ok(())
+    }
+
+    async fn record_success(&self, account: &str) -> Result<(), AuthError> {
+        LoginLimiter::record_success(self, account);
+        Ok(())
+    }
 }
 
 /// In-memory per-account login limiter with lockout.

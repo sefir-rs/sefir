@@ -54,9 +54,11 @@ pub use postgres_store::{
     ensure_auth_schema,
 };
 pub use rbac::{AuthContext, AuthMethod, Rbac};
-pub use recent_auth::RecentAuth;
+pub use recent_auth::{RecentAuth, RecentAuthStore};
 #[cfg(feature = "redis-store")]
-pub use redis_store::{RedisApiKeyStore, RedisRefreshTokenStore, RedisSessionStore};
+pub use redis_store::{
+    RedisApiKeyStore, RedisLoginLimiter, RedisRecentAuth, RedisRefreshTokenStore, RedisSessionStore,
+};
 pub use refresh::{
     IssuedRefreshToken, IssuedSessionTokens, LinkedRefreshRotation, MemoryRefreshTokenStore,
     RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore,
@@ -66,5 +68,5 @@ pub use session::{
     DEFAULT_SESSION_COOKIE, IssuedSession, LOCAL_SESSION_COOKIE, MemorySessionStore, SessionConfig,
     SessionManager, SessionRecord, SessionStore,
 };
-pub use throttle::{LoginDecision, LoginLimiter, LoginLimiterConfig};
+pub use throttle::{LoginDecision, LoginLimiter, LoginLimiterConfig, LoginThrottle};
 pub use totp_cipher::TotpSecretCipher;

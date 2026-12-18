@@ -12,15 +12,26 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use redis::Script;
 use redis::aio::ConnectionManager;
 
 use crate::api_key::{ApiKeyRecord, ApiKeyStore};
+use crate::crypto::sha256_token;
 use crate::error::AuthError;
+use crate::recent_auth::RecentAuthStore;
 use crate::refresh::{RefreshTokenRecord, RefreshTokenStore};
 use crate::session::{SessionRecord, SessionStore};
+use crate::throttle::{LoginDecision, LoginLimiterConfig, LoginThrottle};
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 
 const DEFAULT_PREFIX: &str = "sefir:auth";
 
@@ -126,6 +137,24 @@ redis.call('HDEL', KEYS[2], ARGV[1])
 return 1
 "#;
 
+const SESSION_PURGE: &str = r#"
+local keys = redis.call('SMEMBERS', KEYS[1])
+local now = tonumber(ARGV[1])
+local removed = 0
+for _, key in ipairs(keys) do
+  local idle = redis.call('HGET', key, 'idle_expires_at')
+  local absolute = redis.call('HGET', key, 'absolute_expires_at')
+  if idle and absolute and (tonumber(idle) <= now or tonumber(absolute) <= now) then
+    local id = redis.call('HGET', key, 'id')
+    redis.call('DEL', key)
+    redis.call('SREM', KEYS[1], key)
+    if id then redis.call('HDEL', KEYS[2], id) end
+    removed = removed + 1
+  end
+end
+return removed
+"#;
+
 /// Redis-backed [`SessionStore`].
 ///
 /// Each session is a Redis hash `<prefix>:session:<token_hash>` plus sets for
@@ -139,6 +168,7 @@ pub struct RedisSessionStore {
     touch_script: Script,
     delete_script: Script,
     delete_by_id_script: Script,
+    purge_script: Script,
 }
 
 impl fmt::Debug for RedisSessionStore {
@@ -170,6 +200,7 @@ impl RedisSessionStore {
             touch_script: Script::new(SESSION_TOUCH),
             delete_script: Script::new(SESSION_DELETE),
             delete_by_id_script: Script::new(SESSION_DELETE_BY_ID),
+            purge_script: Script::new(SESSION_PURGE),
         }
     }
 
@@ -178,6 +209,35 @@ impl RedisSessionStore {
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self
+    }
+
+    /// Deletes sessions whose idle or absolute expiry is at or before the
+    /// current Unix time, returning how many sessions and public-id indexes
+    /// were removed. Run periodically for large deployments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if Redis fails.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.purge_expired_at(now_secs()).await
+    }
+
+    /// Deletes sessions expired at `now_secs` (Unix seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if Redis fails.
+    pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let mut conn = self.manager.clone();
+        let removed: i64 = self
+            .purge_script
+            .key(self.hashes_key())
+            .key(self.ids_key())
+            .arg(now_secs)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Ok(usize::try_from(removed).unwrap_or(0))
     }
 
     fn record_key(&self, token_hash: &str) -> String {
@@ -379,6 +439,24 @@ end
 return sessions
 "#;
 
+const REFRESH_PURGE: &str = r#"
+local records = redis.call('SMEMBERS', KEYS[1])
+local now = tonumber(ARGV[1])
+local family_prefix = ARGV[2]
+local removed = 0
+for _, key in ipairs(records) do
+  local expires = redis.call('HGET', key, 'expires_at')
+  if expires and tonumber(expires) <= now then
+    local family = redis.call('HGET', key, 'family_id')
+    redis.call('DEL', key)
+    redis.call('SREM', KEYS[1], key)
+    if family then redis.call('SREM', family_prefix .. family, key) end
+    removed = removed + 1
+  end
+end
+return removed
+"#;
+
 /// Redis-backed [`RefreshTokenStore`].
 ///
 /// Records are hashes `<prefix>:refresh_token:<token_hash>`; each family and
@@ -393,6 +471,7 @@ pub struct RedisRefreshTokenStore {
     revoke_script: Script,
     revoke_family_script: Script,
     family_sessions_script: Script,
+    purge_script: Script,
 }
 
 impl fmt::Debug for RedisRefreshTokenStore {
@@ -425,6 +504,7 @@ impl RedisRefreshTokenStore {
             revoke_script: Script::new(REFRESH_REVOKE),
             revoke_family_script: Script::new(REFRESH_REVOKE_FAMILY),
             family_sessions_script: Script::new(REFRESH_FAMILY_SESSIONS),
+            purge_script: Script::new(REFRESH_PURGE),
         }
     }
 
@@ -433,6 +513,34 @@ impl RedisRefreshTokenStore {
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self
+    }
+
+    /// Deletes refresh tokens expired at the current Unix time, removing them
+    /// from list and family sets as well; returns how many were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if Redis fails.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.purge_expired_at(now_secs()).await
+    }
+
+    /// Deletes refresh tokens expired at `now_secs` (Unix seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if Redis fails.
+    pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let mut conn = self.manager.clone();
+        let removed: i64 = self
+            .purge_script
+            .key(self.hashes_key())
+            .arg(now_secs)
+            .arg(self.family_key(""))
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Ok(usize::try_from(removed).unwrap_or(0))
     }
 
     fn record_key(&self, token_hash: &str) -> String {
@@ -664,6 +772,50 @@ impl RedisApiKeyStore {
         self
     }
 
+    /// Deletes API keys with an expiry at or before the current Unix time,
+    /// returning how many were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if Redis fails or a stored record cannot be
+    /// decoded.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.purge_expired_at(now_secs()).await
+    }
+
+    /// Deletes API keys expired at `now_secs` (Unix seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if Redis fails or a stored record cannot be
+    /// decoded.
+    pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let mut conn = self.manager.clone();
+        let raw: Vec<String> = redis::cmd("HVALS")
+            .arg(self.keys_key())
+            .query_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        let mut removed = 0;
+        for json in raw {
+            let record: ApiKeyRecord = serde_json::from_str(&json)
+                .map_err(|error| AuthError::Store(format!("API key decode failed: {error}")))?;
+            if record
+                .expires_at
+                .is_some_and(|expires_at| expires_at <= now_secs)
+            {
+                let count: i64 = redis::cmd("HDEL")
+                    .arg(self.keys_key())
+                    .arg(&record.id)
+                    .query_async(&mut conn)
+                    .await
+                    .map_err(store_error)?;
+                removed += usize::try_from(count).unwrap_or(0);
+            }
+        }
+        Ok(removed)
+    }
+
     fn keys_key(&self) -> String {
         format!("{}:api_keys", self.prefix)
     }
@@ -727,6 +879,356 @@ impl ApiKeyStore for RedisApiKeyStore {
                     .map_err(|error| AuthError::Store(format!("API key decode failed: {error}")))
             })
             .collect()
+    }
+}
+
+// ---------- Shared recent re-authentication ----------
+
+/// Redis-backed [`RecentAuthStore`] sharing recent re-authentication windows
+/// across instances.
+///
+/// Keys are `<prefix>:recent:<session_id>` with the expiry Unix timestamp as
+/// value and a Redis TTL of the configured window (expired keys are removed by
+/// Redis). Values are checked against the caller clock for `is_fresh_at`;
+/// instances should have synchronized clocks.
+#[derive(Clone)]
+pub struct RedisRecentAuth {
+    manager: ConnectionManager,
+    prefix: String,
+    ttl_secs: u64,
+}
+
+impl fmt::Debug for RedisRecentAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RedisRecentAuth")
+            .field("prefix", &self.prefix)
+            .field("ttl_secs", &self.ttl_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RedisRecentAuth {
+    /// Connects to Redis with the given freshness window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for an invalid window or URL and
+    /// [`AuthError::Store`] on connection failure.
+    pub async fn connect(url: &str, ttl: Duration) -> Result<Self, AuthError> {
+        Self::from_manager(connect_manager(url).await?, ttl)
+    }
+
+    /// Wraps an existing Redis connection manager.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] when `ttl` is zero or too large.
+    pub fn from_manager(manager: ConnectionManager, ttl: Duration) -> Result<Self, AuthError> {
+        if ttl.is_zero() || ttl.as_secs() > i64::MAX as u64 {
+            return Err(AuthError::Config(
+                "recent auth ttl must be positive and fit in i64 seconds".to_owned(),
+            ));
+        }
+        Ok(Self {
+            manager,
+            prefix: DEFAULT_PREFIX.to_owned(),
+            ttl_secs: ttl.as_secs(),
+        })
+    }
+
+    /// Sets the Redis key prefix.
+    #[must_use]
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    fn key(&self, session_id: &str) -> Result<String, AuthError> {
+        if session_id.is_empty() || session_id.len() > 256 {
+            return Err(AuthError::Config(
+                "recent authentication session id must be 1..=256 bytes".to_owned(),
+            ));
+        }
+        Ok(format!("{}:recent:{session_id}", self.prefix))
+    }
+
+    /// Marks `session_id` fresh at `now`, returning its expiry Unix timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for an invalid session id or
+    /// [`AuthError::Store`] on Redis failure.
+    pub async fn mark_at(&self, session_id: &str, now: SystemTime) -> Result<u64, AuthError> {
+        let key = self.key(session_id)?;
+        let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let expires_at = now_secs.saturating_add(self.ttl_secs);
+        let mut conn = self.manager.clone();
+        redis::cmd("SET")
+            .arg(key)
+            .arg(expires_at)
+            .arg("EX")
+            .arg(self.ttl_secs)
+            .query_async::<()>(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Ok(expires_at)
+    }
+
+    /// Marks `session_id` fresh using the current time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] or [`AuthError::Store`].
+    pub async fn mark(&self, session_id: &str) -> Result<u64, AuthError> {
+        self.mark_at(session_id, SystemTime::now()).await
+    }
+
+    /// Returns whether `session_id` is fresh at `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] on Redis failure or a corrupt value.
+    pub async fn is_fresh_at(&self, session_id: &str, now: SystemTime) -> Result<bool, AuthError> {
+        if session_id.is_empty() || session_id.len() > 256 {
+            return Ok(false);
+        }
+        let key = format!("{}:recent:{session_id}", self.prefix);
+        let mut conn = self.manager.clone();
+        let raw: Option<String> = redis::cmd("GET")
+            .arg(key)
+            .query_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        let Some(raw) = raw else {
+            return Ok(false);
+        };
+        let expires_at = raw
+            .parse::<u64>()
+            .map_err(|_| AuthError::Store("recent auth value is corrupt".to_owned()))?;
+        let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        Ok(expires_at > now_secs)
+    }
+
+    /// Returns whether `session_id` is fresh now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] on Redis failure or a corrupt value.
+    pub async fn is_fresh(&self, session_id: &str) -> Result<bool, AuthError> {
+        self.is_fresh_at(session_id, SystemTime::now()).await
+    }
+
+    /// Clears freshness for `session_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] on Redis failure.
+    pub async fn revoke(&self, session_id: &str) -> Result<(), AuthError> {
+        if session_id.is_empty() || session_id.len() > 256 {
+            return Ok(());
+        }
+        let mut conn = self.manager.clone();
+        redis::cmd("DEL")
+            .arg(format!("{}:recent:{session_id}", self.prefix))
+            .query_async::<i64>(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl RecentAuthStore for RedisRecentAuth {
+    async fn mark(&self, session_id: &str) -> Result<u64, AuthError> {
+        RedisRecentAuth::mark(self, session_id).await
+    }
+
+    async fn is_fresh(&self, session_id: &str) -> Result<bool, AuthError> {
+        RedisRecentAuth::is_fresh(self, session_id).await
+    }
+
+    async fn revoke(&self, session_id: &str) -> Result<(), AuthError> {
+        RedisRecentAuth::revoke(self, session_id).await
+    }
+}
+
+// ---------- Shared login throttle ----------
+
+const LOGIN_KEY_DOMAIN: &[u8] = b"sefir-login-limiter-v1:";
+
+const LOGIN_CHECK: &str = r#"
+local t = redis.call('TIME')
+local now = tonumber(t[1])
+local locked = tonumber(redis.call('HGET', KEYS[1], 'locked_until') or '0')
+if locked ~= 0 then
+  if locked > now then
+    return {0, locked - now}
+  end
+  redis.call('DEL', KEYS[1])
+end
+return {1, 0}
+"#;
+
+const LOGIN_FAILURE: &str = r#"
+local t = redis.call('TIME')
+local now = tonumber(t[1])
+local max_failures = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local lockout = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local locked = tonumber(redis.call('HGET', KEYS[1], 'locked_until') or '0')
+if locked > now then
+  return {0, locked - now}
+end
+local window_start = 0
+local failures = 0
+if locked == 0 then
+  window_start = tonumber(redis.call('HGET', KEYS[1], 'window_start') or '0')
+  failures = tonumber(redis.call('HGET', KEYS[1], 'failures') or '0')
+end
+if window_start == 0 or now - window_start >= window then
+  window_start = now
+  failures = 0
+end
+failures = failures + 1
+local locked_until = 0
+if failures >= max_failures then
+  locked_until = now + lockout
+end
+redis.call('HSET', KEYS[1], 'window_start', window_start, 'failures', failures, 'locked_until', locked_until)
+redis.call('EXPIRE', KEYS[1], ttl)
+return {1, locked_until - now}
+"#;
+
+/// Redis-backed [`LoginThrottle`] sharing per-account lockout across
+/// instances with Lua scripts using Redis server time.
+///
+/// Durations are handled in whole seconds (sub-second values are clamped up to
+/// 1 second). Account identifiers are normalized (trim + lowercase) and hashed
+/// with SHA-256 under a fixed domain before use in keys; raw account names are
+/// never stored. State keys expire after the larger of the failure window and
+/// lockout plus one second.
+#[derive(Clone)]
+pub struct RedisLoginLimiter {
+    manager: ConnectionManager,
+    config: LoginLimiterConfig,
+    prefix: String,
+    check_script: Script,
+    failure_script: Script,
+}
+
+impl fmt::Debug for RedisLoginLimiter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RedisLoginLimiter")
+            .field("config", &self.config)
+            .field("prefix", &self.prefix)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RedisLoginLimiter {
+    /// Connects to Redis with `config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for invalid config/URL and
+    /// [`AuthError::Store`] on connection failure.
+    pub async fn connect(url: &str, config: LoginLimiterConfig) -> Result<Self, AuthError> {
+        Self::from_manager(connect_manager(url).await?, config)
+    }
+
+    /// Wraps an existing Redis connection manager.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for zero thresholds/durations.
+    pub fn from_manager(
+        manager: ConnectionManager,
+        config: LoginLimiterConfig,
+    ) -> Result<Self, AuthError> {
+        config.validate()?;
+        Ok(Self {
+            manager,
+            config,
+            prefix: DEFAULT_PREFIX.to_owned(),
+            check_script: Script::new(LOGIN_CHECK),
+            failure_script: Script::new(LOGIN_FAILURE),
+        })
+    }
+
+    /// Sets the Redis key prefix.
+    #[must_use]
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    fn key(&self, account: &str) -> String {
+        let normalized = account.trim().to_lowercase();
+        let mut input = Vec::with_capacity(LOGIN_KEY_DOMAIN.len() + normalized.len());
+        input.extend_from_slice(LOGIN_KEY_DOMAIN);
+        input.extend_from_slice(normalized.as_bytes());
+        format!("{}:login:{}", self.prefix, sha256_token(&input))
+    }
+
+    fn decision(values: &[i64]) -> Result<LoginDecision, AuthError> {
+        let allowed = *values
+            .first()
+            .ok_or_else(|| AuthError::Store("login limiter script returned no state".to_owned()))?;
+        if allowed == 1 {
+            Ok(LoginDecision::Allowed)
+        } else {
+            let retry = values.get(1).copied().unwrap_or(1);
+            Ok(LoginDecision::Throttled {
+                retry_after_secs: u64::try_from(retry).unwrap_or(1).max(1),
+            })
+        }
+    }
+}
+
+#[async_trait]
+impl LoginThrottle for RedisLoginLimiter {
+    async fn check(&self, account: &str) -> Result<LoginDecision, AuthError> {
+        let mut conn = self.manager.clone();
+        let values: Vec<i64> = self
+            .check_script
+            .key(self.key(account))
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Self::decision(&values)
+    }
+
+    async fn record_failure(&self, account: &str) -> Result<(), AuthError> {
+        let mut conn = self.manager.clone();
+        let values: Vec<i64> = self
+            .failure_script
+            .key(self.key(account))
+            .arg(self.config.max_failures)
+            .arg(self.config.failure_window.as_secs().max(1))
+            .arg(self.config.lockout.as_secs().max(1))
+            .arg(
+                self.config
+                    .failure_window
+                    .as_secs()
+                    .max(self.config.lockout.as_secs())
+                    .saturating_add(1)
+                    .max(1),
+            )
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Self::decision(&values).map(|_| ())
+    }
+
+    async fn record_success(&self, account: &str) -> Result<(), AuthError> {
+        let mut conn = self.manager.clone();
+        redis::cmd("DEL")
+            .arg(self.key(account))
+            .query_async::<i64>(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Ok(())
     }
 }
 
@@ -821,6 +1323,23 @@ mod tests {
         );
         assert!(sessions.get("hash-1").await.expect("get").is_none());
         assert!(!sessions.delete("hash-1").await.expect("delete missing"));
+        let mut old_session = session_record("session-old");
+        old_session.created_at = 1_600_000_000;
+        old_session.idle_expires_at = 1_600_000_100;
+        old_session.absolute_expires_at = 1_600_000_200;
+        sessions
+            .insert("hash-old", old_session)
+            .await
+            .expect("insert old session");
+        assert_eq!(
+            sessions
+                .purge_expired_at(1_700_000_000)
+                .await
+                .expect("purge sessions"),
+            1
+        );
+        assert!(sessions.get("hash-old").await.expect("get").is_none());
+        assert!(sessions.list().await.expect("list").is_empty());
 
         // Refresh tokens
         let refresh = RedisRefreshTokenStore::connect(&url)
@@ -882,6 +1401,28 @@ mod tests {
                 .await
                 .expect("revoke missing")
         );
+        let mut old_refresh = refresh_record("token-old", "family-old", "session-old");
+        old_refresh.expires_at = 1_600_000_100;
+        refresh
+            .insert(old_refresh)
+            .await
+            .expect("insert old refresh");
+        assert_eq!(
+            refresh
+                .purge_expired_at(1_700_000_000)
+                .await
+                .expect("purge refresh"),
+            1
+        );
+        assert!(refresh.get("token-old").await.expect("get").is_none());
+        assert!(
+            refresh
+                .family_session_ids("family-old")
+                .await
+                .expect("old family sessions")
+                .is_empty()
+        );
+        assert_eq!(refresh.list().await.expect("list").len(), 2);
 
         // API keys
         let keys = RedisApiKeyStore::connect(&url)
@@ -898,5 +1439,134 @@ mod tests {
         assert!(keys.delete("key-1").await.expect("delete"));
         assert!(!keys.delete("key-1").await.expect("delete missing"));
         assert!(keys.list().await.expect("list").is_empty());
+        let mut old_key = api_key_record("key-old");
+        old_key.expires_at = Some(1_600_000_100);
+        keys.insert(old_key).await.expect("insert old key");
+        assert_eq!(
+            keys.purge_expired_at(1_700_000_000)
+                .await
+                .expect("purge keys"),
+            1
+        );
+        assert!(keys.get("key-old").await.expect("get").is_none());
+        assert!(keys.list().await.expect("list").is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires REDIS_URL pointing at a disposable Redis server"]
+    async fn redis_shared_recent_auth_and_login_limiter_work_across_clients() {
+        let url = std::env::var("REDIS_URL").expect("REDIS_URL must be set for this test");
+        let prefix = format!(
+            "sefir:test:{}:{}",
+            std::process::id(),
+            crate::crypto::random_hex(4).expect("prefix")
+        );
+
+        let recent = RedisRecentAuth::connect(&url, Duration::from_secs(60))
+            .await
+            .expect("connect recent")
+            .with_prefix(&prefix);
+        let other_client = RedisRecentAuth::connect(&url, Duration::from_secs(60))
+            .await
+            .expect("connect recent second")
+            .with_prefix(&prefix);
+        let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert!(
+            !other_client
+                .is_fresh_at("session-r", start)
+                .await
+                .expect("fresh")
+        );
+        assert_eq!(
+            recent.mark_at("session-r", start).await.expect("mark"),
+            1_700_000_060
+        );
+        assert!(
+            other_client
+                .is_fresh_at("session-r", start + Duration::from_secs(30))
+                .await
+                .expect("fresh")
+        );
+        assert!(
+            !other_client
+                .is_fresh_at("session-r", start + Duration::from_secs(60))
+                .await
+                .expect("fresh expired")
+        );
+        RecentAuthStore::revoke(&recent, "session-r")
+            .await
+            .expect("revoke");
+        assert!(
+            !other_client
+                .is_fresh_at("session-r", start + Duration::from_secs(1))
+                .await
+                .expect("fresh revoked")
+        );
+        assert!(recent.mark_at("", start).await.is_err());
+        assert!(!recent.is_fresh_at("", start).await.expect("empty id"));
+
+        let config = LoginLimiterConfig {
+            max_failures: 2,
+            failure_window: Duration::from_secs(5),
+            lockout: Duration::from_secs(1),
+        };
+        let limiter = RedisLoginLimiter::connect(&url, config)
+            .await
+            .expect("connect limiter")
+            .with_prefix(&prefix);
+        let other_limiter = RedisLoginLimiter::connect(&url, config)
+            .await
+            .expect("connect limiter second")
+            .with_prefix(&prefix);
+
+        assert_eq!(
+            limiter.check("Alice").await.expect("check"),
+            LoginDecision::Allowed
+        );
+        limiter
+            .record_failure(" alice ")
+            .await
+            .expect("failure one");
+        other_limiter
+            .record_failure("ALICE")
+            .await
+            .expect("failure two");
+        assert!(matches!(
+            limiter.check("alice").await.expect("check locked"),
+            LoginDecision::Throttled { retry_after_secs } if (1..=1).contains(&retry_after_secs)
+        ));
+        assert_eq!(
+            other_limiter.check("bob").await.expect("other account"),
+            LoginDecision::Allowed
+        );
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert_eq!(
+            other_limiter.check("alice").await.expect("lockout expired"),
+            LoginDecision::Allowed
+        );
+        limiter.record_failure("alice").await.expect("failure");
+        limiter
+            .record_success("alice")
+            .await
+            .expect("success clears");
+        limiter
+            .record_failure("alice")
+            .await
+            .expect("failure after clear");
+        assert_eq!(
+            limiter.check("alice").await.expect("still allowed"),
+            LoginDecision::Allowed
+        );
+        assert!(
+            RedisLoginLimiter::connect(
+                &url,
+                LoginLimiterConfig {
+                    max_failures: 0,
+                    ..config
+                }
+            )
+            .await
+            .is_err()
+        );
     }
 }

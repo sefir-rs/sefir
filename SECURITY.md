@@ -350,7 +350,13 @@ internet-facing hardened software:
   rejection, conditional-update consume/revoke atomicity, and only hashes/ids/
   JSON lists/timestamps stored; schema migration and expired-row cleanup remain
   operator responsibilities, and only PostgreSQL is currently supported.
-  Shared recent-auth/limit-lockout storage is still pending. `FileAuditSink` is a durable tamper-evident single-file
+  `purge_expired[_at]` methods remove expired sessions/refresh tokens/API keys
+  in Redis and PostgreSQL (applications must schedule them). Async
+  `RecentAuthStore`/`LoginThrottle` traits have Redis implementations
+  (`RedisRecentAuth` with TTL/expiry values, `RedisLoginLimiter` with Lua +
+  Redis server time, hashed normalized account keys, key TTL, lockout-expiry
+  reset, and success clearing); `examples/secure-api` still uses the in-memory
+  implementations. `FileAuditSink` is a durable tamper-evident single-file
   sink (one writer process per file; tail anchor externally for truncation
   detection; rotate by starting a new file/key); `MemoryAuditSink` is for
   tests/demos, and no batched/remote audit collector ships yet.

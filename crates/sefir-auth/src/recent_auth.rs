@@ -9,7 +9,40 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
+
 use crate::error::AuthError;
+
+/// Async abstraction for recent re-authentication freshness state.
+///
+/// Built-in [`RecentAuth`] is process-local; with the `redis-store` feature
+/// [`crate::RedisRecentAuth`] shares windows across instances. Applications
+/// can use `Arc<dyn RecentAuthStore>` in handlers to swap backends.
+#[async_trait]
+pub trait RecentAuthStore: Send + Sync {
+    /// Marks `session_id` fresh using the current time, returning its expiry.
+    async fn mark(&self, session_id: &str) -> Result<u64, AuthError>;
+    /// Returns whether `session_id` is currently fresh.
+    async fn is_fresh(&self, session_id: &str) -> Result<bool, AuthError>;
+    /// Clears freshness for `session_id`.
+    async fn revoke(&self, session_id: &str) -> Result<(), AuthError>;
+}
+
+#[async_trait]
+impl RecentAuthStore for RecentAuth {
+    async fn mark(&self, session_id: &str) -> Result<u64, AuthError> {
+        RecentAuth::mark(self, session_id)
+    }
+
+    async fn is_fresh(&self, session_id: &str) -> Result<bool, AuthError> {
+        Ok(RecentAuth::is_fresh(self, session_id))
+    }
+
+    async fn revoke(&self, session_id: &str) -> Result<(), AuthError> {
+        RecentAuth::revoke(self, session_id);
+        Ok(())
+    }
+}
 
 const MAX_TRACKED_SESSIONS: usize = 100_000;
 

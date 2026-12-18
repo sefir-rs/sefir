@@ -9,6 +9,7 @@
 //! Unix-second timestamps are stored; raw tokens/keys never reach SQL.
 
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use sefir_data::Database;
@@ -24,6 +25,13 @@ use crate::session::{SessionRecord, SessionStore};
 
 /// Embedded PostgreSQL schema for the auth stores.
 pub const AUTH_SCHEMA_SQL: &str = include_str!("../migrations-postgres/0001_auth_stores.sql");
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 
 fn store_error(error: sefir_data::sqlx::Error) -> AuthError {
     AuthError::Store(format!("PostgreSQL auth store error: {error}"))
@@ -155,6 +163,33 @@ impl PostgresSessionStore {
     pub fn database(&self) -> &Database {
         &self.db
     }
+
+    /// Deletes sessions whose idle or absolute expiry is at or before the
+    /// current Unix time; returns how many rows were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the query fails.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.purge_expired_at(now_secs()).await
+    }
+
+    /// Deletes sessions expired at `now_secs` (Unix seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the query fails.
+    pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let result = query(
+            "DELETE FROM sefir_sessions \
+             WHERE idle_expires_at <= $1 OR absolute_expires_at <= $1",
+        )
+        .bind(to_i64(now_secs, "now_secs")?)
+        .execute(self.db.pool())
+        .await
+        .map_err(store_error)?;
+        Ok(usize::try_from(result.rows_affected()).unwrap_or(0))
+    }
 }
 
 #[async_trait]
@@ -279,6 +314,30 @@ impl PostgresRefreshTokenStore {
     #[must_use]
     pub fn database(&self) -> &Database {
         &self.db
+    }
+
+    /// Deletes refresh tokens expired at the current Unix time; returns how
+    /// many rows were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the query fails.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.purge_expired_at(now_secs()).await
+    }
+
+    /// Deletes refresh tokens expired at `now_secs` (Unix seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the query fails.
+    pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let result = query("DELETE FROM sefir_refresh_tokens WHERE expires_at <= $1")
+            .bind(to_i64(now_secs, "now_secs")?)
+            .execute(self.db.pool())
+            .await
+            .map_err(store_error)?;
+        Ok(usize::try_from(result.rows_affected()).unwrap_or(0))
     }
 }
 
@@ -434,6 +493,33 @@ impl PostgresApiKeyStore {
     #[must_use]
     pub fn database(&self) -> &Database {
         &self.db
+    }
+
+    /// Deletes API keys with an expiry at or before the current Unix time;
+    /// returns how many rows were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the query fails.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.purge_expired_at(now_secs()).await
+    }
+
+    /// Deletes API keys expired at `now_secs` (Unix seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if the query fails.
+    pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let result = query(
+            "DELETE FROM sefir_api_keys \
+             WHERE expires_at IS NOT NULL AND expires_at <= $1",
+        )
+        .bind(to_i64(now_secs, "now_secs")?)
+        .execute(self.db.pool())
+        .await
+        .map_err(store_error)?;
+        Ok(usize::try_from(result.rows_affected()).unwrap_or(0))
     }
 }
 
@@ -602,6 +688,22 @@ mod tests {
         );
         assert!(sessions.get("hash-1").await.expect("get").is_none());
         assert!(!sessions.delete("hash-1").await.expect("delete missing"));
+        let mut old_session = session_record("session-old");
+        old_session.created_at = 1_600_000_000;
+        old_session.idle_expires_at = 1_600_000_100;
+        old_session.absolute_expires_at = 1_600_000_200;
+        sessions
+            .insert("hash-old", old_session)
+            .await
+            .expect("insert old session");
+        assert_eq!(
+            sessions
+                .purge_expired_at(1_700_000_000)
+                .await
+                .expect("purge sessions"),
+            1
+        );
+        assert!(sessions.list().await.expect("list").is_empty());
 
         // Refresh tokens
         let refresh = PostgresRefreshTokenStore::new(db.clone());
@@ -664,6 +766,28 @@ mod tests {
                 .await
                 .expect("revoke missing")
         );
+        let mut old_refresh = refresh_record("token-old", "family-old", "session-old");
+        old_refresh.expires_at = 1_600_000_100;
+        refresh
+            .insert(old_refresh)
+            .await
+            .expect("insert old refresh");
+        assert_eq!(
+            refresh
+                .purge_expired_at(1_700_000_000)
+                .await
+                .expect("purge refresh"),
+            1
+        );
+        assert!(refresh.get("token-old").await.expect("get").is_none());
+        assert!(
+            refresh
+                .family_session_ids("family-old")
+                .await
+                .expect("old family sessions")
+                .is_empty()
+        );
+        assert_eq!(refresh.list().await.expect("list").len(), 2);
 
         // API keys
         let keys = PostgresApiKeyStore::new(db.clone());
@@ -678,6 +802,16 @@ mod tests {
         assert!(keys.delete("key-1").await.expect("delete"));
         assert!(!keys.delete("key-1").await.expect("delete missing"));
         assert!(keys.list().await.expect("list").is_empty());
+        let mut old_key = api_key_record("key-old");
+        old_key.expires_at = Some(1_600_000_100);
+        keys.insert(old_key).await.expect("insert old key");
+        assert_eq!(
+            keys.purge_expired_at(1_700_000_000)
+                .await
+                .expect("purge keys"),
+            1
+        );
+        assert!(keys.get("key-old").await.expect("get").is_none());
 
         for table in ["sefir_sessions", "sefir_refresh_tokens", "sefir_api_keys"] {
             query(&format!("DELETE FROM {table}"))
