@@ -99,6 +99,28 @@ fn error_for<'a>(problem: &'a Value, field: &str) -> &'a Value {
 }
 
 #[tokio::test]
+async fn openapi_paths_match_visible_registered_routes() {
+    let client = TestClient::new(app());
+    let document = client.get("/openapi.json").send().await.json::<Value>();
+    let paths = document["paths"].as_object().expect("openapi paths object");
+    let mut operations = Vec::new();
+    for (path, item) in paths {
+        for method in item.as_object().expect("path item object").keys() {
+            operations.push((path.clone(), method.clone()));
+        }
+    }
+    operations.sort();
+    assert_eq!(
+        operations,
+        vec![
+            ("/items".to_owned(), "get".to_owned()),
+            ("/signup".to_owned(), "post".to_owned()),
+        ]
+    );
+    assert!(paths.get("/boom").is_none());
+}
+
+#[tokio::test]
 async fn valid_nested_payload_is_validated_and_returns_201() {
     let client = TestClient::new(app());
     let response = client.post("/signup").json(&valid_signup()).send().await;
