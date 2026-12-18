@@ -2,7 +2,7 @@
 
 Production-oriented Sefir API template:
 
-- PostgreSQL via `sefir-data` (`Database`, `Tx`, SQL migrations)
+- PostgreSQL via `sefir-data` (SeaORM `Database`, `Tx`, SQL migrations)
 - Login/logout/me with Argon2id password hashing, opaque sessions, and CSRF
 - Hardened security middleware (host allowlist, HSTS, rate limit, headers)
 - Optional Redis-backed shared rate limiter (set `REDIS_URL`)

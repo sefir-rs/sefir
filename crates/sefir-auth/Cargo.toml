@@ -23,9 +23,11 @@ oidc = ["dep:sefir-security", "dep:url"]
 # Redis-backed session, refresh-token, and API-key stores for multi-instance
 # deployments. Multi-key Lua scripts assume a single Redis primary/shared slot.
 redis-store = ["dep:redis"]
-# SQLx/PostgreSQL-backed session, refresh-token, and API-key stores (reuses
-# sefir-data's AnyPool/PostgreSQL driver).
-sqlx-store = ["dep:sefir-data"]
+# SeaORM/PostgreSQL-backed session, refresh-token, and API-key stores (reuses
+# sefir-data's SeaORM PostgreSQL connection).
+sea-orm-store = ["dep:sefir-data"]
+# Deprecated compatibility alias for `sea-orm-store`.
+sqlx-store = ["sea-orm-store"]
 
 [dependencies]
 argon2 = "0.6.0"

@@ -19,7 +19,7 @@ Crates:
   trusted proxies, `ClientIp`, SSRF-safe HTTP client, Redis rate limiter
 - `sefir-auth` — passwords, JWT/JWKS, sessions + CSRF, API keys, RBAC,
   refresh rotation, audit hooks, OIDC PKCE, MFA helpers
-- `sefir-data` — SQLx pools, migrations, transactions, cursor pagination,
+- `sefir-data` — SeaORM connections, migrations, transactions, cursor pagination,
   idempotency keys, ETag preconditions
 - `sefir-observe` — Prometheus metrics, liveness, readiness
 - `sefir-cli` — `sefir` binary with `new`, `dev`, `routes`, `openapi`,

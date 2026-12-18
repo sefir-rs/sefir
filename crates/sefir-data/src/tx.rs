@@ -1,32 +1,29 @@
-//! Per-request transaction extractor.
+//! Per-request SeaORM transaction extractor.
 
 use std::ops::{Deref, DerefMut};
 
 use axum::extract::FromRequestParts;
 use http::request::Parts;
+use sea_orm::DatabaseTransaction;
 use sefir_core::{ApiError, SefirState};
-use sqlx::any::{Any, AnyConnection};
-use sqlx::transaction::Transaction;
 
 use crate::db::Database;
 use crate::error::DataError;
 
-/// A request-scoped database transaction.
+/// A request-scoped SeaORM transaction.
 ///
 /// Extracting `Tx` begins a transaction from the [`Database`] registered in
-/// application state. Execute queries through `&mut *tx` (it dereferences to
-/// the database connection), then call [`Tx::commit`] before returning success.
-/// Dropping a `Tx` without committing rolls the transaction back, so error
-/// paths never leak partial writes.
+/// application state. Execute SeaORM entity/query operations through `&*tx`
+/// (it dereferences to [`DatabaseTransaction`]), then call [`Tx::commit`]
+/// before returning success. Dropping a `Tx` without committing rolls the
+/// transaction back, so error paths never leak partial writes.
 ///
 /// ```no_run
 /// # use sefir_core::{ApiError, Json};
 /// # use sefir_data::{DataError, Tx};
-/// # use sefir_data::sqlx::query::query;
-/// # async fn handler(mut tx: Tx) -> Result<Json<&'static str>, ApiError> {
-/// query("UPDATE accounts SET balance = balance - 1 WHERE id = $1")
-///     .bind("a1")
-///     .execute(&mut *tx)
+/// # use sefir_data::sea_orm::ConnectionTrait;
+/// # async fn handler(tx: Tx) -> Result<Json<&'static str>, ApiError> {
+/// tx.execute_unprepared("UPDATE accounts SET balance = balance - 1 WHERE id = 'a1'")
 ///     .await
 ///     .map_err(DataError::from)?;
 /// tx.commit().await?;
@@ -34,7 +31,7 @@ use crate::error::DataError;
 /// # }
 /// ```
 pub struct Tx {
-    tx: Option<Transaction<'static, Any>>,
+    tx: Option<DatabaseTransaction>,
 }
 
 impl std::fmt::Debug for Tx {
@@ -55,7 +52,7 @@ impl FromRequestParts<SefirState> for Tx {
             );
             ApiError::internal("The database is not configured.")
         })?;
-        let tx = database.pool().begin().await.map_err(|error| {
+        let tx = database.begin().await.map_err(|error| {
             tracing::error!(%error, "failed to begin database transaction");
             ApiError::internal("A database error occurred.")
         })?;
@@ -64,7 +61,7 @@ impl FromRequestParts<SefirState> for Tx {
 }
 
 impl Deref for Tx {
-    type Target = AnyConnection;
+    type Target = DatabaseTransaction;
 
     fn deref(&self) -> &Self::Target {
         self.tx.as_ref().expect("transaction is active")
@@ -82,7 +79,7 @@ impl Tx {
     ///
     /// # Errors
     ///
-    /// Returns [`DataError::Sqlx`] when the commit fails (for example because
+    /// Returns [`DataError::SeaOrm`] when the commit fails (for example because
     /// a deferred constraint was violated).
     pub async fn commit(mut self) -> Result<(), DataError> {
         let tx = self.tx.take().expect("transaction is active");
@@ -94,7 +91,7 @@ impl Tx {
     ///
     /// # Errors
     ///
-    /// Returns [`DataError::Sqlx`] when the rollback fails.
+    /// Returns [`DataError::SeaOrm`] when the rollback fails.
     pub async fn rollback(mut self) -> Result<(), DataError> {
         let tx = self.tx.take().expect("transaction is active");
         tx.rollback().await?;

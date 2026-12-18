@@ -34,14 +34,14 @@ oidc = ["auth", "sefir-auth/oidc"]
 mcp = ["openapi"]
 # Prometheus metrics and liveness/readiness endpoints.
 observe = ["dep:sefir-observe"]
-# Database pools, transactions, pagination, idempotency, and ETag helpers.
+# Database connections, sessions, transactions, pagination, idempotency, and ETag helpers (SeaORM/PostgreSQL).
 data = ["dep:sefir-data"]
 # Redis-backed shared rate limiting (implies the security middleware feature).
 redis = ["sefir-security/redis"]
 # Redis-backed session, refresh-token, and API-key stores (implies auth).
 redis-auth = ["auth", "sefir-auth/redis-store"]
-# PostgreSQL/SQLx-backed session, refresh-token, and API-key stores (auth).
-postgres-auth = ["auth", "sefir-auth/sqlx-store"]
+# PostgreSQL/SeaORM-backed session, refresh-token, and API-key stores (auth).
+postgres-auth = ["auth", "sefir-auth/sea-orm-store"]
 
 [dependencies]
 axum.workspace = true

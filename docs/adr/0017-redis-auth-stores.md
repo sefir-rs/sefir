@@ -59,8 +59,9 @@ implemented in `redis_store.rs` with `redis` 0.32 ConnectionManager:
   Cluster connection where keys share a slot; prefixing with an explicit hash
   tag is the operator's responsibility for Cluster. Redis auth/network
   configuration is outside Sefir; use TLS/authenticated Redis in production.
-- SQLx-backed auth stores, shared recent-auth storage, durable MFA/KMS key
-  lifecycle, and automatic cleanup jobs remain future work; `examples/` stay
+- PostgreSQL-backed auth stores (now SeaORM-based, ADR-0018/ADR-0020), shared
+  recent-auth storage, durable MFA/KMS key lifecycle, and automatic cleanup
+  jobs remain future work; `examples/` stay
   in-memory for self-contained local tests.
 - `redis` was already in the dependency lock via `sefir-security`; enabling
   the feature adds only the Redis client to `sefir-auth` (no new license or

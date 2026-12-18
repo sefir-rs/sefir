@@ -93,7 +93,7 @@ pub use sefir_core::{
 #[cfg(feature = "data")]
 pub use sefir_data::{
     Cursor, DataError, Database, ETag, Idempotency, IdempotencyConfig, Page, PageQuery,
-    Preconditions, Tx, not_modified, sqlx, with_etag,
+    Preconditions, Tx, not_modified, sea_orm, with_etag,
 };
 pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
 #[cfg(feature = "observe")]
@@ -143,7 +143,7 @@ pub mod prelude {
     #[cfg(feature = "data")]
     pub use sefir_data::{
         Cursor, DataError, Database, ETag, Idempotency, IdempotencyConfig, Page, PageQuery,
-        Preconditions, Tx, not_modified, with_etag,
+        Preconditions, Tx, not_modified, sea_orm, with_etag,
     };
     pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
     #[cfg(feature = "observe")]

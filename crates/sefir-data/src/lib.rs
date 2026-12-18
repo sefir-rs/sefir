@@ -1,11 +1,13 @@
-//! Data-layer helpers for Sefir: SQLx pools, migrations, transactions,
-//! cursor pagination, idempotency keys, and ETag preconditions.
+//! Data-layer helpers for Sefir built on SeaORM: connection pool wrapper,
+//! SQL migrations, transactions, cursor pagination, idempotency keys, and ETag
+//! preconditions.
 //!
 //! Enable the facade's `data` feature and register a [`Database`] on the
 //! application state; handlers can then extract [`Tx`] for transactions,
-//! [`PageQuery`] for cursor pagination, [`Preconditions`] for `If-Match` /
-//! `If-None-Match` checks, and attach [`idempotency_middleware`] or
-//! `App::idempotency(...)` for replay-safe mutations.
+//! call SeaORM entity/query APIs through [`Database::connection`] (or `&*tx`),
+//! use [`PageQuery`] for cursor pagination and [`Preconditions`] for
+//! `If-Match` / `If-None-Match` checks, and attach [`idempotency_middleware`]
+//! or `App::idempotency(...)` for replay-safe mutations.
 //!
 //! ```no_run
 //! use sefir_data::{Database, Idempotency, IdempotencyConfig};
@@ -19,16 +21,13 @@
 //! # }
 //! ```
 //!
-//! With the facade's `data` feature enabled, register the pool with
+//! With the facade's `data` feature enabled, register the connection with
 //! `App::new().state(db).idempotency(idempotency)`.
 
 #![doc(html_root_url = "https://docs.rs/sefir-data/0.1.0")]
 
-/// Re-export of the SQLx core crate used by `sefir-data`.
-///
-/// Common helpers are available under `sqlx::query::query`, `sqlx::query_scalar::query_scalar`,
-/// and `sqlx::row::Row`; driver features are managed by this crate.
-pub use sqlx;
+/// Re-export of SeaORM for building entities and queries in applications.
+pub use sea_orm;
 
 pub mod db;
 pub mod error;

@@ -1,6 +1,7 @@
 # Data layer
 
-Enable the `data` feature and register a `Database` (SQLx `AnyPool`; PostgreSQL is the current driver feature):
+Enable the `data` feature and register a `Database` wrapping SeaORM
+`DatabaseConnection` (PostgreSQL is the current backend):
 
 ```rust,no_run
 use sefir::prelude::*;
@@ -16,11 +17,40 @@ let app = App::new()
 # }
 ```
 
+Access SeaORM directly through the re-exported `sea_orm` module and
+`db.connection()` (or `&*db`):
+
+```rust,no_run
+use sefir::prelude::*;
+use sefir::sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
+
+# async fn query(db: &Database) -> Result<(), DataError> {
+let statement = Statement::from_sql_and_values(
+    DatabaseBackend::Postgres,
+    "SELECT name FROM users WHERE id = $1",
+    vec![Value::from("admin")],
+);
+let row = db.connection().query_one(statement).await?;
+if let Some(row) = row {
+    let name: String = row.try_get("", "name")?;
+    let _ = name;
+}
+# Ok(())
+# }
+```
+
+SeaORM entities (`#[derive(DeriveEntityModel)]`) and `Entity::find()` queries
+accept `db.connection()` or `&tx`. `migrate` applies `*.sql` files in filename
+order inside SeaORM transactions, tracks SHA-256 checksums in
+`_sefir_schema_migrations`, and rejects applied migrations that changed. The
+SeaORM migration DSL and non-PostgreSQL backends are not wired yet.
+
 ## Transactions
 
-Extract `Tx` in a handler. Queries execute through `&mut *tx`; call
-`tx.commit().await?` before returning success. Dropping without commit rolls
-back, so error paths never leak partial writes.
+Extract `Tx` in a handler. It wraps a SeaORM `DatabaseTransaction`; run
+statements/entity queries through `tx` and call `tx.commit().await?` before
+returning success. Dropping without commit rolls back, so error paths never
+leak partial writes.
 
 ## Cursor pagination
 

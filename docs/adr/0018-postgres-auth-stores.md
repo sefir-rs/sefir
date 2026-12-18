@@ -1,8 +1,14 @@
 # ADR-0018: PostgreSQL/SQLx-backed session, refresh-token, and API-key stores
 
-- **Status:** Accepted
+- **Status:** Accepted (implementation superseded by ADR-0020)
 - **Date:** 2026-12-18
 - **Deciders:** Sefir maintainers
+
+> **Implementation note:** ADR-0020 migrates these stores from direct SQLx
+> `AnyPool` queries to SeaORM `Statement`/`ConnectionTrait` operations and
+> renames the `sefir-auth` feature to `sea-orm-store` (`sqlx-store` remains a
+> compatibility alias). The schema, atomicity rules, and stored fields below
+> are unchanged.
 
 ## Context
 

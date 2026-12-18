@@ -328,10 +328,10 @@ internet-facing hardened software:
   SPA CSRF token; the strict CSP and React escaping reduce that risk, and the
   token alone cannot authenticate without the `HttpOnly` session cookie. Do
   not deploy the demo panel as a production admin console.
-- The auth release does **not** yet include database/Redis-backed session,
-  refresh, and API-key stores. In-memory stores are lost on restart
-  and are not shared across processes. Session revocation on refresh reuse and
-  rotation only covers sessions linked through the linked API
+- The default in-memory session/refresh/API-key stores are lost on restart
+  and are not shared across processes; use the optional Redis or PostgreSQL
+  stores for multi-instance deployments. Session revocation on refresh reuse
+  and rotation only covers sessions linked through the linked API
   (`issue_with_session`/`rotate_with_session` or the example login/refresh
   handlers); sessions created independently of `RefreshTokenManager` are not
   tracked. A custom `RefreshTokenStore` must implement `family_session_ids`
@@ -342,14 +342,16 @@ internet-facing hardened software:
   duplicate-hash rejection, HSETNX API-key inserts, prefix-scoped keys, and
   ConnectionManager; multi-key scripts assume one Redis primary/shared slot,
   records have no per-record TTL (run cleanup for expired records), and Redis
-  TLS/auth hardening is an operator responsibility. Optional `sqlx-store` /
-  `postgres-auth` features provide `PostgresSessionStore`,
-  `PostgresRefreshTokenStore`, and `PostgresApiKeyStore` reusing `sefir-data`'s
-  AnyPool, with embedded `sefir_*` schema (`ensure_auth_schema`/
-  `AUTH_SCHEMA_SQL`), bound parameterized SQL, `ON CONFLICT` duplicate
-  rejection, conditional-update consume/revoke atomicity, and only hashes/ids/
-  JSON lists/timestamps stored; schema migration and expired-row cleanup remain
-  operator responsibilities, and only PostgreSQL is currently supported.
+  TLS/auth hardening is an operator responsibility. Optional
+  `sea-orm-store`/`postgres-auth` features (the old `sqlx-store` feature name
+  remains a compatibility alias) provide `PostgresSessionStore`,
+  `PostgresRefreshTokenStore`, and `PostgresApiKeyStore` executing through
+  `sefir-data`'s SeaORM connection, with embedded `sefir_*` schema
+  (`ensure_auth_schema`/`AUTH_SCHEMA_SQL`), bound SeaORM `Value` parameters,
+  `ON CONFLICT` duplicate rejection, conditional-update consume/revoke
+  atomicity, and only hashes/ids/JSON lists/timestamps stored; schema migration
+  and expired-row cleanup remain operator responsibilities, and only
+  PostgreSQL is currently supported.
   `purge_expired[_at]` methods remove expired sessions/refresh tokens/API keys
   in Redis and PostgreSQL (applications must schedule them). Async
   `RecentAuthStore`/`LoginThrottle` traits have Redis implementations

@@ -1,10 +1,10 @@
-//! SQLx/PostgreSQL-backed implementations of the session, refresh-token, and
+//! SeaORM/PostgreSQL-backed implementations of the session, refresh-token, and
 //! API-key stores.
 //!
-//! Reuses [`sefir_data::Database`]'s `AnyPool` (PostgreSQL driver installed by
-//! `sefir-data`). Tables are `sefir_sessions`, `sefir_refresh_tokens`, and
-//! `sefir_api_keys`; apply the embedded schema with [`ensure_auth_schema`] or
-//! use `crates/sefir-auth/migrations-postgres/0001_auth_stores.sql` with
+//! Reuses [`sefir_data::Database`]'s SeaORM PostgreSQL connection. Tables are
+//! `sefir_sessions`, `sefir_refresh_tokens`, and `sefir_api_keys`; apply the
+//! embedded schema with [`ensure_auth_schema`] or use
+//! `crates/sefir-auth/migrations-postgres/0001_auth_stores.sql` with
 //! `Database::migrate`. Only hashes, public ids, role/scope JSON lists, and
 //! Unix-second timestamps are stored; raw tokens/keys never reach SQL.
 
@@ -13,10 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use sefir_data::Database;
-use sefir_data::sqlx::any::AnyRow;
-use sefir_data::sqlx::query::query;
-use sefir_data::sqlx::query_scalar::query_scalar;
-use sefir_data::sqlx::row::Row;
+use sefir_data::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
 
 use crate::api_key::{ApiKeyRecord, ApiKeyStore};
 use crate::error::AuthError;
@@ -33,8 +30,26 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-fn store_error(error: sefir_data::sqlx::Error) -> AuthError {
+fn store_error(error: sefir_data::sea_orm::DbErr) -> AuthError {
     AuthError::Store(format!("PostgreSQL auth store error: {error}"))
+}
+
+fn statement(sql: &str, values: Vec<Value>) -> Statement {
+    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
+}
+
+fn optional_text(value: Option<&str>) -> Value {
+    match value {
+        Some(value) => Value::from(value),
+        None => Value::String(None),
+    }
+}
+
+fn optional_i64(value: Option<i64>) -> Value {
+    match value {
+        Some(value) => Value::from(value),
+        None => Value::BigInt(None),
+    }
 }
 
 fn to_i64(value: u64, field: &str) -> Result<i64, AuthError> {
@@ -47,27 +62,31 @@ fn to_u64(value: i64, field: &str) -> Result<u64, AuthError> {
         .map_err(|_| AuthError::Store(format!("auth record field `{field}` is negative")))
 }
 
-fn row_u64(row: &AnyRow, field: &str) -> Result<u64, AuthError> {
-    let value: i64 = row.try_get(field).map_err(store_error)?;
+fn row_u64(row: &QueryResult, field: &str) -> Result<u64, AuthError> {
+    let value: i64 = row.try_get("", field).map_err(store_error)?;
     to_u64(value, field)
 }
 
-fn row_optional_u64(row: &AnyRow, field: &str) -> Result<Option<u64>, AuthError> {
-    let value: Option<i64> = row.try_get(field).map_err(store_error)?;
+fn row_optional_u64(row: &QueryResult, field: &str) -> Result<Option<u64>, AuthError> {
+    let value: Option<i64> = row.try_get("", field).map_err(store_error)?;
     value.map(|value| to_u64(value, field)).transpose()
 }
 
-fn row_string(row: &AnyRow, field: &str) -> Result<String, AuthError> {
-    row.try_get(field).map_err(store_error)
+fn row_string(row: &QueryResult, field: &str) -> Result<String, AuthError> {
+    row.try_get("", field).map_err(store_error)
 }
 
-fn row_string_list(row: &AnyRow, field: &str, kind: &str) -> Result<Vec<String>, AuthError> {
+fn row_optional_string(row: &QueryResult, field: &str) -> Result<Option<String>, AuthError> {
+    row.try_get("", field).map_err(store_error)
+}
+
+fn row_string_list(row: &QueryResult, field: &str, kind: &str) -> Result<Vec<String>, AuthError> {
     let encoded = row_string(row, field)?;
     serde_json::from_str(&encoded)
         .map_err(|error| AuthError::Store(format!("{kind} record `{field}` is invalid: {error}")))
 }
 
-fn parse_session(row: &AnyRow) -> Result<SessionRecord, AuthError> {
+fn parse_session(row: &QueryResult) -> Result<SessionRecord, AuthError> {
     Ok(SessionRecord {
         id: row_string(row, "id")?,
         subject: row_string(row, "subject")?,
@@ -81,7 +100,7 @@ fn parse_session(row: &AnyRow) -> Result<SessionRecord, AuthError> {
     })
 }
 
-fn parse_refresh(row: &AnyRow) -> Result<RefreshTokenRecord, AuthError> {
+fn parse_refresh(row: &QueryResult) -> Result<RefreshTokenRecord, AuthError> {
     Ok(RefreshTokenRecord {
         token_hash: row_string(row, "token_hash")?,
         family_id: row_string(row, "family_id")?,
@@ -91,13 +110,13 @@ fn parse_refresh(row: &AnyRow) -> Result<RefreshTokenRecord, AuthError> {
         created_at: row_u64(row, "created_at")?,
         expires_at: row_u64(row, "expires_at")?,
         consumed_at: row_optional_u64(row, "consumed_at")?,
-        replaced_by: row.try_get("replaced_by").map_err(store_error)?,
+        replaced_by: row_optional_string(row, "replaced_by")?,
         revoked_at: row_optional_u64(row, "revoked_at")?,
-        session_id: row.try_get("session_id").map_err(store_error)?,
+        session_id: row_optional_string(row, "session_id")?,
     })
 }
 
-fn parse_api_key(row: &AnyRow) -> Result<ApiKeyRecord, AuthError> {
+fn parse_api_key(row: &QueryResult) -> Result<ApiKeyRecord, AuthError> {
     Ok(ApiKeyRecord {
         id: row_string(row, "id")?,
         key_hash: row_string(row, "key_hash")?,
@@ -114,7 +133,7 @@ fn parse_api_key(row: &AnyRow) -> Result<ApiKeyRecord, AuthError> {
 /// Idempotent (`CREATE TABLE IF NOT EXISTS`); for versioned deployment
 /// migrations use `migrations-postgres/0001_auth_stores.sql` with
 /// `sefir_data::Database::migrate`. Executes the statements of
-/// [`AUTH_SCHEMA_SQL`] one by one.
+/// [`AUTH_SCHEMA_SQL`] one by one through SeaORM.
 ///
 /// # Errors
 ///
@@ -130,8 +149,8 @@ pub async fn ensure_auth_schema(db: &Database) -> Result<(), AuthError> {
         if statement.is_empty() {
             continue;
         }
-        query(statement)
-            .execute(db.pool())
+        db.connection()
+            .execute_unprepared(statement)
             .await
             .map_err(|error| AuthError::Store(format!("auth schema migration failed: {error}")))?;
     }
@@ -180,14 +199,16 @@ impl PostgresSessionStore {
     ///
     /// Returns [`AuthError::Store`] if the query fails.
     pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
-        let result = query(
-            "DELETE FROM sefir_sessions \
-             WHERE idle_expires_at <= $1 OR absolute_expires_at <= $1",
-        )
-        .bind(to_i64(now_secs, "now_secs")?)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "DELETE FROM sefir_sessions \
+                 WHERE idle_expires_at <= $1 OR absolute_expires_at <= $1",
+                vec![Value::from(to_i64(now_secs, "now_secs")?)],
+            ))
+            .await
+            .map_err(store_error)?;
         Ok(usize::try_from(result.rows_affected()).unwrap_or(0))
     }
 }
@@ -199,26 +220,30 @@ impl SessionStore for PostgresSessionStore {
             .map_err(|error| AuthError::Store(format!("session roles encode failed: {error}")))?;
         let scopes = serde_json::to_string(&record.scopes)
             .map_err(|error| AuthError::Store(format!("session scopes encode failed: {error}")))?;
-        let result = query(
-            "INSERT INTO sefir_sessions \
-             (token_hash, id, subject, roles, scopes, created_at, last_seen_at, \
-              idle_expires_at, absolute_expires_at, csrf_hash) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(token_hash)
-        .bind(&record.id)
-        .bind(&record.subject)
-        .bind(roles)
-        .bind(scopes)
-        .bind(to_i64(record.created_at, "created_at")?)
-        .bind(to_i64(record.last_seen_at, "last_seen_at")?)
-        .bind(to_i64(record.idle_expires_at, "idle_expires_at")?)
-        .bind(to_i64(record.absolute_expires_at, "absolute_expires_at")?)
-        .bind(&record.csrf_hash)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "INSERT INTO sefir_sessions \
+                 (token_hash, id, subject, roles, scopes, created_at, last_seen_at, \
+                  idle_expires_at, absolute_expires_at, csrf_hash) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                 ON CONFLICT DO NOTHING",
+                vec![
+                    Value::from(token_hash),
+                    Value::from(record.id.as_str()),
+                    Value::from(record.subject.as_str()),
+                    Value::from(roles.as_str()),
+                    Value::from(scopes.as_str()),
+                    Value::from(to_i64(record.created_at, "created_at")?),
+                    Value::from(to_i64(record.last_seen_at, "last_seen_at")?),
+                    Value::from(to_i64(record.idle_expires_at, "idle_expires_at")?),
+                    Value::from(to_i64(record.absolute_expires_at, "absolute_expires_at")?),
+                    Value::from(record.csrf_hash.as_str()),
+                ],
+            ))
+            .await
+            .map_err(store_error)?;
         if result.rows_affected() == 0 {
             return Err(AuthError::Store(
                 "session token hash or id already exists".to_owned(),
@@ -228,15 +253,17 @@ impl SessionStore for PostgresSessionStore {
     }
 
     async fn get(&self, token_hash: &str) -> Result<Option<SessionRecord>, AuthError> {
-        let row = query(
-            "SELECT id, subject, roles, scopes, created_at, last_seen_at, \
-             idle_expires_at, absolute_expires_at, csrf_hash \
-             FROM sefir_sessions WHERE token_hash = $1",
-        )
-        .bind(token_hash)
-        .fetch_optional(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let row = self
+            .db
+            .connection()
+            .query_one(statement(
+                "SELECT id, subject, roles, scopes, created_at, last_seen_at, \
+                 idle_expires_at, absolute_expires_at, csrf_hash \
+                 FROM sefir_sessions WHERE token_hash = $1",
+                vec![Value::from(token_hash)],
+            ))
+            .await
+            .map_err(store_error)?;
         row.as_ref().map(parse_session).transpose()
     }
 
@@ -246,46 +273,60 @@ impl SessionStore for PostgresSessionStore {
         last_seen_at: u64,
         idle_expires_at: u64,
     ) -> Result<(), AuthError> {
-        query(
-            "UPDATE sefir_sessions SET last_seen_at = $2, idle_expires_at = $3 \
-             WHERE token_hash = $1",
-        )
-        .bind(token_hash)
-        .bind(to_i64(last_seen_at, "last_seen_at")?)
-        .bind(to_i64(idle_expires_at, "idle_expires_at")?)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        self.db
+            .connection()
+            .execute(statement(
+                "UPDATE sefir_sessions SET last_seen_at = $2, idle_expires_at = $3 \
+                 WHERE token_hash = $1",
+                vec![
+                    Value::from(token_hash),
+                    Value::from(to_i64(last_seen_at, "last_seen_at")?),
+                    Value::from(to_i64(idle_expires_at, "idle_expires_at")?),
+                ],
+            ))
+            .await
+            .map_err(store_error)?;
         Ok(())
     }
 
     async fn delete(&self, token_hash: &str) -> Result<bool, AuthError> {
-        let result = query("DELETE FROM sefir_sessions WHERE token_hash = $1")
-            .bind(token_hash)
-            .execute(self.db.pool())
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "DELETE FROM sefir_sessions WHERE token_hash = $1",
+                vec![Value::from(token_hash)],
+            ))
             .await
             .map_err(store_error)?;
         Ok(result.rows_affected() > 0)
     }
 
     async fn delete_by_id(&self, id: &str) -> Result<bool, AuthError> {
-        let result = query("DELETE FROM sefir_sessions WHERE id = $1")
-            .bind(id)
-            .execute(self.db.pool())
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "DELETE FROM sefir_sessions WHERE id = $1",
+                vec![Value::from(id)],
+            ))
             .await
             .map_err(store_error)?;
         Ok(result.rows_affected() > 0)
     }
 
     async fn list(&self) -> Result<Vec<SessionRecord>, AuthError> {
-        let rows = query(
-            "SELECT id, subject, roles, scopes, created_at, last_seen_at, \
-             idle_expires_at, absolute_expires_at, csrf_hash \
-             FROM sefir_sessions ORDER BY created_at ASC, id ASC",
-        )
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let rows = self
+            .db
+            .connection()
+            .query_all(statement(
+                "SELECT id, subject, roles, scopes, created_at, last_seen_at, \
+                 idle_expires_at, absolute_expires_at, csrf_hash \
+                 FROM sefir_sessions ORDER BY created_at ASC, id ASC",
+                Vec::new(),
+            ))
+            .await
+            .map_err(store_error)?;
         rows.iter().map(parse_session).collect()
     }
 }
@@ -332,9 +373,13 @@ impl PostgresRefreshTokenStore {
     ///
     /// Returns [`AuthError::Store`] if the query fails.
     pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
-        let result = query("DELETE FROM sefir_refresh_tokens WHERE expires_at <= $1")
-            .bind(to_i64(now_secs, "now_secs")?)
-            .execute(self.db.pool())
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "DELETE FROM sefir_refresh_tokens WHERE expires_at <= $1",
+                vec![Value::from(to_i64(now_secs, "now_secs")?)],
+            ))
             .await
             .map_err(store_error)?;
         Ok(usize::try_from(result.rows_affected()).unwrap_or(0))
@@ -358,27 +403,31 @@ impl RefreshTokenStore for PostgresRefreshTokenStore {
             .revoked_at
             .map(|value| to_i64(value, "revoked_at"))
             .transpose()?;
-        let result = query(
-            "INSERT INTO sefir_refresh_tokens \
-             (token_hash, family_id, subject, roles, scopes, created_at, expires_at, \
-              consumed_at, replaced_by, revoked_at, session_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(&record.token_hash)
-        .bind(&record.family_id)
-        .bind(&record.subject)
-        .bind(roles)
-        .bind(scopes)
-        .bind(to_i64(record.created_at, "created_at")?)
-        .bind(to_i64(record.expires_at, "expires_at")?)
-        .bind(consumed_at)
-        .bind(record.replaced_by)
-        .bind(revoked_at)
-        .bind(record.session_id)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "INSERT INTO sefir_refresh_tokens \
+                 (token_hash, family_id, subject, roles, scopes, created_at, expires_at, \
+                  consumed_at, replaced_by, revoked_at, session_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+                 ON CONFLICT DO NOTHING",
+                vec![
+                    Value::from(record.token_hash.as_str()),
+                    Value::from(record.family_id.as_str()),
+                    Value::from(record.subject.as_str()),
+                    Value::from(roles.as_str()),
+                    Value::from(scopes.as_str()),
+                    Value::from(to_i64(record.created_at, "created_at")?),
+                    Value::from(to_i64(record.expires_at, "expires_at")?),
+                    optional_i64(consumed_at),
+                    optional_text(record.replaced_by.as_deref()),
+                    optional_i64(revoked_at),
+                    optional_text(record.session_id.as_deref()),
+                ],
+            ))
+            .await
+            .map_err(store_error)?;
         if result.rows_affected() == 0 {
             return Err(AuthError::Store(
                 "refresh token hash already exists".to_owned(),
@@ -388,15 +437,17 @@ impl RefreshTokenStore for PostgresRefreshTokenStore {
     }
 
     async fn get(&self, token_hash: &str) -> Result<Option<RefreshTokenRecord>, AuthError> {
-        let row = query(
-            "SELECT token_hash, family_id, subject, roles, scopes, created_at, \
-             expires_at, consumed_at, replaced_by, revoked_at, session_id \
-             FROM sefir_refresh_tokens WHERE token_hash = $1",
-        )
-        .bind(token_hash)
-        .fetch_optional(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let row = self
+            .db
+            .connection()
+            .query_one(statement(
+                "SELECT token_hash, family_id, subject, roles, scopes, created_at, \
+                 expires_at, consumed_at, replaced_by, revoked_at, session_id \
+                 FROM sefir_refresh_tokens WHERE token_hash = $1",
+                vec![Value::from(token_hash)],
+            ))
+            .await
+            .map_err(store_error)?;
         row.as_ref().map(parse_refresh).transpose()
     }
 
@@ -406,65 +457,85 @@ impl RefreshTokenStore for PostgresRefreshTokenStore {
         consumed_at: u64,
         replaced_by: &str,
     ) -> Result<bool, AuthError> {
-        let result = query(
-            "UPDATE sefir_refresh_tokens SET consumed_at = $2, replaced_by = $3 \
-             WHERE token_hash = $1 AND consumed_at IS NULL AND revoked_at IS NULL",
-        )
-        .bind(token_hash)
-        .bind(to_i64(consumed_at, "consumed_at")?)
-        .bind(replaced_by)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "UPDATE sefir_refresh_tokens SET consumed_at = $2, replaced_by = $3 \
+                 WHERE token_hash = $1 AND consumed_at IS NULL AND revoked_at IS NULL",
+                vec![
+                    Value::from(token_hash),
+                    Value::from(to_i64(consumed_at, "consumed_at")?),
+                    Value::from(replaced_by),
+                ],
+            ))
+            .await
+            .map_err(store_error)?;
         Ok(result.rows_affected() == 1)
     }
 
     async fn revoke_family(&self, family_id: &str, revoked_at: u64) -> Result<usize, AuthError> {
-        let result = query(
-            "UPDATE sefir_refresh_tokens SET revoked_at = $2 \
-             WHERE family_id = $1 AND revoked_at IS NULL",
-        )
-        .bind(family_id)
-        .bind(to_i64(revoked_at, "revoked_at")?)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "UPDATE sefir_refresh_tokens SET revoked_at = $2 \
+                 WHERE family_id = $1 AND revoked_at IS NULL",
+                vec![
+                    Value::from(family_id),
+                    Value::from(to_i64(revoked_at, "revoked_at")?),
+                ],
+            ))
+            .await
+            .map_err(store_error)?;
         Ok(usize::try_from(result.rows_affected()).unwrap_or(0))
     }
 
     async fn revoke(&self, token_hash: &str, revoked_at: u64) -> Result<bool, AuthError> {
-        let result = query(
-            "UPDATE sefir_refresh_tokens SET revoked_at = $2 \
-             WHERE token_hash = $1 AND revoked_at IS NULL",
-        )
-        .bind(token_hash)
-        .bind(to_i64(revoked_at, "revoked_at")?)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "UPDATE sefir_refresh_tokens SET revoked_at = $2 \
+                 WHERE token_hash = $1 AND revoked_at IS NULL",
+                vec![
+                    Value::from(token_hash),
+                    Value::from(to_i64(revoked_at, "revoked_at")?),
+                ],
+            ))
+            .await
+            .map_err(store_error)?;
         Ok(result.rows_affected() == 1)
     }
 
     async fn family_session_ids(&self, family_id: &str) -> Result<Vec<String>, AuthError> {
-        query_scalar::<_, String>(
-            "SELECT DISTINCT session_id FROM sefir_refresh_tokens \
-             WHERE family_id = $1 AND session_id IS NOT NULL ORDER BY session_id",
-        )
-        .bind(family_id)
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(store_error)
+        let rows = self
+            .db
+            .connection()
+            .query_all(statement(
+                "SELECT DISTINCT session_id FROM sefir_refresh_tokens \
+                 WHERE family_id = $1 AND session_id IS NOT NULL ORDER BY session_id",
+                vec![Value::from(family_id)],
+            ))
+            .await
+            .map_err(store_error)?;
+        rows.iter()
+            .map(|row| row_string(row, "session_id"))
+            .collect()
     }
 
     async fn list(&self) -> Result<Vec<RefreshTokenRecord>, AuthError> {
-        let rows = query(
-            "SELECT token_hash, family_id, subject, roles, scopes, created_at, \
-             expires_at, consumed_at, replaced_by, revoked_at, session_id \
-             FROM sefir_refresh_tokens ORDER BY created_at ASC, token_hash ASC",
-        )
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let rows = self
+            .db
+            .connection()
+            .query_all(statement(
+                "SELECT token_hash, family_id, subject, roles, scopes, created_at, \
+                 expires_at, consumed_at, replaced_by, revoked_at, session_id \
+                 FROM sefir_refresh_tokens ORDER BY created_at ASC, token_hash ASC",
+                Vec::new(),
+            ))
+            .await
+            .map_err(store_error)?;
         rows.iter().map(parse_refresh).collect()
     }
 }
@@ -511,14 +582,16 @@ impl PostgresApiKeyStore {
     ///
     /// Returns [`AuthError::Store`] if the query fails.
     pub async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
-        let result = query(
-            "DELETE FROM sefir_api_keys \
-             WHERE expires_at IS NOT NULL AND expires_at <= $1",
-        )
-        .bind(to_i64(now_secs, "now_secs")?)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "DELETE FROM sefir_api_keys \
+                 WHERE expires_at IS NOT NULL AND expires_at <= $1",
+                vec![Value::from(to_i64(now_secs, "now_secs")?)],
+            ))
+            .await
+            .map_err(store_error)?;
         Ok(usize::try_from(result.rows_affected()).unwrap_or(0))
     }
 }
@@ -534,22 +607,26 @@ impl ApiKeyStore for PostgresApiKeyStore {
             .expires_at
             .map(|value| to_i64(value, "expires_at"))
             .transpose()?;
-        let result = query(
-            "INSERT INTO sefir_api_keys \
-             (id, key_hash, subject, roles, scopes, created_at, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) \
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(&record.id)
-        .bind(&record.key_hash)
-        .bind(&record.subject)
-        .bind(roles)
-        .bind(scopes)
-        .bind(to_i64(record.created_at, "created_at")?)
-        .bind(expires_at)
-        .execute(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "INSERT INTO sefir_api_keys \
+                 (id, key_hash, subject, roles, scopes, created_at, expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                 ON CONFLICT (id) DO NOTHING",
+                vec![
+                    Value::from(record.id.as_str()),
+                    Value::from(record.key_hash.as_str()),
+                    Value::from(record.subject.as_str()),
+                    Value::from(roles.as_str()),
+                    Value::from(scopes.as_str()),
+                    Value::from(to_i64(record.created_at, "created_at")?),
+                    optional_i64(expires_at),
+                ],
+            ))
+            .await
+            .map_err(store_error)?;
         if result.rows_affected() == 0 {
             return Err(AuthError::Store("API key id already exists".to_owned()));
         }
@@ -557,34 +634,43 @@ impl ApiKeyStore for PostgresApiKeyStore {
     }
 
     async fn get(&self, id: &str) -> Result<Option<ApiKeyRecord>, AuthError> {
-        let row = query(
-            "SELECT id, key_hash, subject, roles, scopes, created_at, expires_at \
-             FROM sefir_api_keys WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let row = self
+            .db
+            .connection()
+            .query_one(statement(
+                "SELECT id, key_hash, subject, roles, scopes, created_at, expires_at \
+                 FROM sefir_api_keys WHERE id = $1",
+                vec![Value::from(id)],
+            ))
+            .await
+            .map_err(store_error)?;
         row.as_ref().map(parse_api_key).transpose()
     }
 
     async fn delete(&self, id: &str) -> Result<bool, AuthError> {
-        let result = query("DELETE FROM sefir_api_keys WHERE id = $1")
-            .bind(id)
-            .execute(self.db.pool())
+        let result = self
+            .db
+            .connection()
+            .execute(statement(
+                "DELETE FROM sefir_api_keys WHERE id = $1",
+                vec![Value::from(id)],
+            ))
             .await
             .map_err(store_error)?;
         Ok(result.rows_affected() > 0)
     }
 
     async fn list(&self) -> Result<Vec<ApiKeyRecord>, AuthError> {
-        let rows = query(
-            "SELECT id, key_hash, subject, roles, scopes, created_at, expires_at \
-             FROM sefir_api_keys ORDER BY created_at ASC, id ASC",
-        )
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(store_error)?;
+        let rows = self
+            .db
+            .connection()
+            .query_all(statement(
+                "SELECT id, key_hash, subject, roles, scopes, created_at, expires_at \
+                 FROM sefir_api_keys ORDER BY created_at ASC, id ASC",
+                Vec::new(),
+            ))
+            .await
+            .map_err(store_error)?;
         rows.iter().map(parse_api_key).collect()
     }
 }
@@ -651,8 +737,8 @@ mod tests {
         ensure_auth_schema(&db).await.expect("schema");
         ensure_auth_schema(&db).await.expect("schema idempotent");
         for table in ["sefir_sessions", "sefir_refresh_tokens", "sefir_api_keys"] {
-            query(&format!("DELETE FROM {table}"))
-                .execute(db.pool())
+            db.connection()
+                .execute_unprepared(&format!("DELETE FROM {table}"))
                 .await
                 .expect("clean table");
         }
@@ -814,8 +900,8 @@ mod tests {
         assert!(keys.get("key-old").await.expect("get").is_none());
 
         for table in ["sefir_sessions", "sefir_refresh_tokens", "sefir_api_keys"] {
-            query(&format!("DELETE FROM {table}"))
-                .execute(db.pool())
+            db.connection()
+                .execute_unprepared(&format!("DELETE FROM {table}"))
                 .await
                 .expect("clean table");
         }

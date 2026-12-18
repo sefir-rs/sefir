@@ -141,11 +141,19 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   helpers and new `RedisRecentAuth`/`RedisLoginLimiter` (Redis TTL recent-auth
   windows; Lua + Redis TIME lockout with hashed normalized accounts, TTL,
   expiry reset, success clearing); live Redis/PostgreSQL tests (ADR-0019).
-- PostgreSQL/SQLx-backed auth stores (`sefir-auth` feature `sqlx-store`,
-  facade `postgres-auth`): `PostgresSessionStore`,
+- SeaORM adoption (ADR-0020): `sefir-data::Database` now wraps SeaORM
+  `DatabaseConnection` (`connection()`, `Deref`, `ping`, `begin`, `close`),
+  migrations run in SeaORM transactions with checksum tracking, `Tx` wraps
+  `DatabaseTransaction`, and `sea_orm` is re-exported through `sefir-data`,
+  `sefir`, and the prelude. PostgreSQL auth stores, `examples/production`, and
+  the `production` CLI template execute statements and transactions through
+  SeaORM with bound `Value` parameters; `sefir-auth` feature renamed
+  `sea-orm-store` with `sqlx-store` as a compatibility alias (ADR-0020).
+- PostgreSQL/SeaORM-backed auth stores (`sefir-auth` feature `sea-orm-store`,
+  facade `postgres-auth`; `sqlx-store` alias): `PostgresSessionStore`,
   `PostgresRefreshTokenStore`, `PostgresApiKeyStore` reusing `sefir-data`'s
-  AnyPool, embedded `sefir_*` schema (`AUTH_SCHEMA_SQL`,
-  `ensure_auth_schema`), bound parameterized SQL, duplicate rejection,
+  SeaORM connection, embedded `sefir_*` schema (`AUTH_SCHEMA_SQL`,
+  `ensure_auth_schema`), bound SeaORM statements, duplicate rejection,
   conditional-update consume/revoke atomicity, and live PostgreSQL integration
   test (ADR-0018).
 - Redis-backed auth stores (`sefir-auth` feature `redis-store`, facade
@@ -237,8 +245,9 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   template), ADR-0012 (encrypted TOTP secret storage), ADR-0013 (read-only
   MCP endpoint), ADR-0014 (bounded multipart uploads), ADR-0015 (recent
   re-authentication), ADR-0016 (durable tamper-evident audit sink), and
-  ADR-0017 (Redis-backed auth stores), ADR-0018 (PostgreSQL/SQLx auth
-  stores), and ADR-0019 (auth-store cleanup and shared state).
+  ADR-0017 (Redis-backed auth stores), ADR-0018 (PostgreSQL auth
+  stores), ADR-0019 (auth-store cleanup and shared state), and ADR-0020
+  (SeaORM data layer and PostgreSQL auth stores).
 
 ### Added
 
@@ -256,14 +265,16 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   local-development session cookies, non-`__Host-` session cookie names, JWT
   verification with `typ` disabled or leeway over 300 seconds, and auth enabled
   without an audit sink.
-- New workspace crate `sefir-data` (facade feature `data`): SQLx `AnyPool`
-  `Database` (PostgreSQL via SQLx `sqlx-core`/`sqlx-postgres`), async
-  migration runner, `Tx` per-request transaction extractor (commit explicit,
-  rollback on drop), cursor pagination (`PageQuery`, `Cursor`, `Page<T>`),
-  idempotency-key middleware (`Idempotency`, `MemoryIdempotencyStore`,
-  pluggable `IdempotencyStore`), and `ETag`/`Preconditions` conditional request
-  helpers (`with_etag`, `not_modified`, `412`/`428` errors). Facade
-  `App::idempotency(...)` wires the middleware.
+- New workspace crate `sefir-data` (facade feature `data`): SeaORM-backed
+  `Database` wrapping `DatabaseConnection` (PostgreSQL via SeaORM
+  `sqlx-postgres`), async SQL migration runner, `Tx` per-request transaction
+  extractor (commit explicit, rollback on drop), cursor pagination
+  (`PageQuery`, `Cursor`, `Page<T>`), idempotency-key middleware
+  (`Idempotency`, `MemoryIdempotencyStore`, pluggable `IdempotencyStore`), and
+  `ETag`/`Preconditions` conditional request helpers (`with_etag`,
+  `not_modified`, `412`/`428` errors). Facade `App::idempotency(...)` wires
+  the middleware. SeaORM entity/query APIs are available through the re-exported
+  `sea_orm` module.
 - New workspace crate `sefir-observe` (facade feature `observe`): `Metrics`
   registry and request middleware exposing Prometheus text at `GET /metrics`
   with request counts, in-flight gauge, latency histogram, and custom

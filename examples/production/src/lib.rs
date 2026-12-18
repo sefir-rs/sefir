@@ -7,9 +7,12 @@ use std::time::Duration;
 use axum::http::header::{HeaderValue, SET_COOKIE};
 use axum::response::{IntoResponse, Response};
 use sefir::prelude::*;
-use sefir::sqlx::query::query;
-use sefir::sqlx::row::Row;
+use sefir::sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, QueryResult, Statement, Value};
 use serde::{Deserialize, Serialize};
+
+fn statement(sql: &str, values: Vec<Value>) -> Statement {
+    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
+}
 
 /// Environment-driven application configuration.
 #[derive(Debug, Clone)]
@@ -107,16 +110,19 @@ pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>
     let hasher = PasswordHasher::default();
     if let (Some(email), Some(password)) = (&config.admin_email, &config.admin_password) {
         let password_hash = hasher.hash_password(password)?;
-        query(
-            "INSERT INTO users (id, email, password_hash, roles) VALUES ($1, $2, $3, $4)
-             ON CONFLICT (email) DO NOTHING",
-        )
-        .bind("admin")
-        .bind(email)
-        .bind(password_hash)
-        .bind("admin,member")
-        .execute(db.pool())
-        .await?;
+        db.connection()
+            .execute(statement(
+                "INSERT INTO users (id, email, password_hash, roles) VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (email) DO NOTHING",
+                vec![
+                    Value::from("admin"),
+                    Value::from(email.as_str()),
+                    Value::from(password_hash.as_str()),
+                    Value::from("admin,member"),
+                ],
+            ))
+            .await
+            .map_err(DataError::from)?;
     }
 
     // In-memory sessions are process-local; replace with a durable session
@@ -170,14 +176,17 @@ async fn login(
     State(auth): State<AuthService>,
     Validated(Json(input)): Validated<Json<LoginInput>>,
 ) -> ApiResult<Response> {
-    let row = query("SELECT id, password_hash, roles FROM users WHERE email = $1")
-        .bind(&input.email)
-        .fetch_optional(db.pool())
+    let row = db
+        .connection()
+        .query_one(statement(
+            "SELECT id, password_hash, roles FROM users WHERE email = $1",
+            vec![Value::from(input.email.as_str())],
+        ))
         .await
         .map_err(DataError::from)?;
-    let stored_hash = row
+    let stored_hash: Option<String> = row
         .as_ref()
-        .map(|row| row.try_get::<String, _>("password_hash"))
+        .map(|row| row.try_get("", "password_hash"))
         .transpose()
         .map_err(DataError::from)?;
     if !hasher.verify_or_dummy(&input.password, stored_hash.as_deref()) {
@@ -194,8 +203,8 @@ async fn login(
         ));
         return Err(ApiError::unauthorized("Invalid email or password."));
     };
-    let id: String = row.try_get("id").map_err(DataError::from)?;
-    let roles_text: String = row.try_get("roles").map_err(DataError::from)?;
+    let id: String = row.try_get("", "id").map_err(DataError::from)?;
+    let roles_text: String = row.try_get("", "roles").map_err(DataError::from)?;
     let roles: Vec<String> = roles_text
         .split(',')
         .map(str::trim)
@@ -272,13 +281,14 @@ async fn me(user: AuthUser) -> Json<serde_json::Value> {
     summary = "List items owned by the caller"
 )]
 async fn list_items(State(db): State<Database>, user: AuthUser) -> ApiResult<Json<Vec<Item>>> {
-    let rows = query(
-        "SELECT id, owner_id, name FROM items WHERE owner_id = $1 ORDER BY id DESC LIMIT 100",
-    )
-    .bind(user.subject())
-    .fetch_all(db.pool())
-    .await
-    .map_err(DataError::from)?;
+    let rows = db
+        .connection()
+        .query_all(statement(
+            "SELECT id, owner_id, name FROM items WHERE owner_id = $1 ORDER BY id DESC LIMIT 100",
+            vec![Value::from(user.subject())],
+        ))
+        .await
+        .map_err(DataError::from)?;
     let items = rows
         .into_iter()
         .map(row_to_item)
@@ -289,25 +299,33 @@ async fn list_items(State(db): State<Database>, user: AuthUser) -> ApiResult<Jso
 #[post("/api/items", status = 201, tag = "items", summary = "Create an item")]
 async fn create_item(
     user: AuthUser,
-    mut tx: Tx,
+    tx: Tx,
     Validated(Json(input)): Validated<Json<CreateItem>>,
 ) -> ApiResult<Json<Item>> {
-    let row =
-        query("INSERT INTO items (owner_id, name) VALUES ($1, $2) RETURNING id, owner_id, name")
-            .bind(user.subject())
-            .bind(&input.name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(DataError::from)?;
+    let row = tx
+        .query_one(statement(
+            "INSERT INTO items (owner_id, name) VALUES ($1, $2) RETURNING id, owner_id, name",
+            vec![
+                Value::from(user.subject()),
+                Value::from(input.name.as_str()),
+            ],
+        ))
+        .await
+        .map_err(DataError::from)?
+        .ok_or_else(|| {
+            DataError::SeaOrm(DbErr::RecordNotFound(
+                "item insert returned no row".to_owned(),
+            ))
+        })?;
     let item = row_to_item(row)?;
     tx.commit().await?;
     Ok(Json(item))
 }
 
-fn row_to_item(row: sefir::sqlx::any::AnyRow) -> ApiResult<Item> {
+fn row_to_item(row: QueryResult) -> ApiResult<Item> {
     Ok(Item {
-        id: row.try_get("id").map_err(DataError::from)?,
-        owner_id: row.try_get("owner_id").map_err(DataError::from)?,
-        name: row.try_get("name").map_err(DataError::from)?,
+        id: row.try_get("", "id").map_err(DataError::from)?,
+        owner_id: row.try_get("", "owner_id").map_err(DataError::from)?,
+        name: row.try_get("", "name").map_err(DataError::from)?,
     })
 }

@@ -196,12 +196,20 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       `RedisSessionStore`, `RedisRefreshTokenStore`, `RedisApiKeyStore` with
       hashed records, atomic Lua mutations, duplicate rejection, prefix
       config, ConnectionManager, and live Redis integration test.
-- [x] PostgreSQL/SQLx-backed session, refresh-token, and API-key stores
-      (`sefir-auth` feature `sqlx-store`, facade `postgres-auth`):
+- [x] PostgreSQL/SeaORM-backed session, refresh-token, and API-key stores
+      (`sefir-auth` feature `sea-orm-store`, facade `postgres-auth`):
       `PostgresSessionStore`, `PostgresRefreshTokenStore`,
-      `PostgresApiKeyStore`, embedded schema/`ensure_auth_schema`, parameterized
-      SQL, conditional-update atomicity, and live PostgreSQL integration test
-      (ADR-0018).
+      `PostgresApiKeyStore`, embedded schema/`ensure_auth_schema`, bound SeaORM
+      statements, conditional-update atomicity, and live PostgreSQL integration
+      test (ADR-0018, ADR-0020). The `sqlx-store` feature name remains a
+      compatibility alias.
+- [x] SeaORM data layer (ADR-0020): `sefir-data` `Database` wraps SeaORM
+      `DatabaseConnection` (`connection()`, `Deref`, `ping`, `begin`, `close`),
+      SQL migrations run in SeaORM transactions with checksum tracking, `Tx`
+      wraps `DatabaseTransaction`, `sea_orm` is re-exported by the facade and
+      prelude, and auth stores/examples/templates execute DB work through
+      SeaORM statements, connections, and transactions; no direct SQLx
+      dependency remains in workspace crates.
 - [x] Auth-store cleanup and shared-state backends: `purge_expired[_at]` for
       Redis/PostgreSQL session, refresh-token, and API-key stores; async
       `RecentAuthStore` and `LoginThrottle` traits with `RecentAuth`/
@@ -227,11 +235,12 @@ unchecked items above remain prerequisites to closing this gate.
 
 ## v0.4 — Data and production operations
 
-- [x] `sefir-data`: SQLx `AnyPool` over PostgreSQL (driver selection uses
-      `sqlx-core` + `sqlx-postgres` directly so unused MySQL/SQLite optional
-      dependencies are excluded), `Tx` transaction extractor, migration
-      runner, cursor pagination, idempotency-key middleware with pluggable
-      store, and ETag/`If-Match`/`If-None-Match` preconditions.
+- [x] `sefir-data`: SeaORM-backed `Database`/`Tx` over PostgreSQL (SeaORM
+      1.1.x pinned for MSRV 1.89; `sea_orm` re-exported), SQL migration runner,
+      cursor pagination, idempotency-key middleware with pluggable store, and
+      ETag/`If-Match`/`If-None-Match` preconditions. PostgreSQL auth stores,
+      `examples/production`, and the `production` CLI template use SeaORM
+      statements through the same connection/transaction layer (ADR-0020).
 - [x] `sefir-observe`: Prometheus metrics, structured logs, and
       readiness/liveness endpoints.
 - [ ] OpenTelemetry metrics/tracing export.
@@ -240,9 +249,9 @@ unchecked items above remain prerequisites to closing this gate.
 
 **Gate:** PostgreSQL pool/migration/transaction integration tests run against a
 service database; Redis integration tests under concurrency/load, graceful shutdown and
-connection-leak tests, and idempotency/pagination race tests remain. MySQL and
-SQLite driver features are deferred until a patched SQLx set compatible with
-MSRV 1.89 is available.
+connection-leak tests, and idempotency/pagination race tests remain. Additional
+SeaORM backend features (MySQL/SQLite) and SeaORM 2.x are deferred; SeaORM
+1.1.x is currently pinned for MSRV 1.89 compatibility.
 
 ## v0.5 — Developer tools and documentation
 
