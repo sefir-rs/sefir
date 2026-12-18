@@ -2,6 +2,7 @@ import * as React from "react";
 
 import { BrandMark } from "./components/Brand";
 import { Layout } from "./components/Layout";
+import { ReauthProvider } from "./components/ReauthProvider";
 import { ApiKeysPage } from "./pages/ApiKeysPage";
 import { AuditPage } from "./pages/AuditPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -129,13 +130,15 @@ export default function App() {
   }
 
   return (
-    <Layout page={page} user={user} onNavigate={navigate} onLogout={handleLogout}>
-      {page === "overview" ? <OverviewPage onNavigate={navigate} /> : null}
-      {page === "users" ? <UsersPage /> : null}
-      {page === "sessions" ? <SessionsPage /> : null}
-      {page === "refresh-families" ? <RefreshFamiliesPage /> : null}
-      {page === "api-keys" ? <ApiKeysPage /> : null}
-      {page === "audit" ? <AuditPage /> : null}
-    </Layout>
+    <ReauthProvider>
+      <Layout page={page} user={user} onNavigate={navigate} onLogout={handleLogout}>
+        {page === "overview" ? <OverviewPage onNavigate={navigate} /> : null}
+        {page === "users" ? <UsersPage /> : null}
+        {page === "sessions" ? <SessionsPage /> : null}
+        {page === "refresh-families" ? <RefreshFamiliesPage /> : null}
+        {page === "api-keys" ? <ApiKeysPage /> : null}
+        {page === "audit" ? <AuditPage /> : null}
+      </Layout>
+    </ReauthProvider>
   );
 }

@@ -21,9 +21,12 @@ a phase ends when its gate is met, not when a calendar says so.
       `sefir_route_guide`, hidden-route filtering, custom path/instructions,
       production preflight warning, and integration tests; enabled in
       `examples/secure-api` at `/mcp` for AI coding assistants.
-- [ ] MCP endpoint authentication/authorization hooks (reuse `sefir-auth`
-      extractors or bearer-token config) and CI/live client compatibility
-      matrix against popular MCP clients.
+- [x] MCP endpoint optional static bearer-token protection
+      (`McpConfig::bearer_token`, constant-time check, `401` +
+      `WWW-Authenticate: Bearer`, secret redaction) and tests.
+- [ ] MCP endpoint per-user/RBAC auth integration (reuse `sefir-auth`
+      extractors) and CI/live client compatibility matrix against popular MCP
+      clients.
 - [x] Request IDs, tracing layer, graceful shutdown, in-memory test client.
 - [x] `examples/hello` and `examples/todo` with end-to-end tests.
 - [x] Compile-fail tests for route/validation macros (`trybuild`), passing on
@@ -166,8 +169,13 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       audit log; light/dark responsive layout, strict self-only CSP, hash
       routes, browser smoke script, and backend admin APIs with RBAC,
       one-time raw keys, and audited admin actions.
-- [ ] Production admin hardening: real user/store persistence, recent-reauth
-      requirement for sensitive admin actions, pagination/user management,
+- [x] Recent re-authentication for sensitive actions: `RecentAuth` tracker,
+      password + optional single-use MFA challenge endpoints, 5-minute window
+      enforced on admin mutations and MFA enrollment (`403
+      reauthentication_required` / `reauth_session_required`), audit events,
+      and admin SPA confirm-dialog retry flow (ADR-0015).
+- [ ] Production admin hardening: real user/store persistence, shared recent
+      auth storage for multi-instance deployments, pagination/user management,
       server-side session listing for DB stores, and UI localization.
 - [x] MFA login ceremony in `examples/secure-api`: authenticated TOTP
       enrollment (secret, `otpauth://` URL, recovery codes returned once),

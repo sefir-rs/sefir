@@ -28,17 +28,24 @@ const FOCUSABLE_SELECTOR = [
 
 // Mounted only while Radix Content is actually open (Presence unmounts its
 // children when closed), so closed dialogs never touch `#root.inert`.
+// Reference-counted so a re-auth dialog can stack above another dialog.
+let openDialogCount = 0;
+
 function DialogRuntime() {
   React.useEffect(() => {
     const root = document.getElementById("root");
+    openDialogCount += 1;
     document.documentElement.classList.add("dialog-open");
     if (root) {
       root.inert = true;
     }
     return () => {
-      document.documentElement.classList.remove("dialog-open");
-      if (root) {
-        root.inert = false;
+      openDialogCount = Math.max(0, openDialogCount - 1);
+      if (openDialogCount === 0) {
+        document.documentElement.classList.remove("dialog-open");
+        if (root) {
+          root.inert = false;
+        }
       }
     };
   }, []);

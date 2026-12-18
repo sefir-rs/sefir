@@ -11,6 +11,7 @@ import type {
   CreatedApiKey,
   LoginResponse,
   Me,
+  ReauthResponse,
 } from "../types";
 
 const CSRF_STORAGE_KEY = "sefir.admin.csrf";
@@ -182,6 +183,25 @@ export async function logout(): Promise<void> {
   } finally {
     clearCsrfToken();
   }
+}
+
+export async function reauthenticate(password: string): Promise<ReauthResponse> {
+  return request<ReauthResponse>("/auth/reauthenticate", {
+    method: "POST",
+    body: { password },
+    authScoped: false,
+  });
+}
+
+export async function verifyReauthMfa(
+  challenge: string,
+  code: string,
+): Promise<ReauthResponse> {
+  return request<ReauthResponse>("/auth/reauthenticate/mfa", {
+    method: "POST",
+    body: { challenge, code },
+    authScoped: false,
+  });
 }
 
 export async function fetchSummary(): Promise<AdminSummary> {

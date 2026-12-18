@@ -76,6 +76,12 @@ the mobile drawer, and signs out.
   local overlay, `#root.inert`, scroll-lock class, and Tab focus loop, because
   Radix's modal scroll-lock injects an inline `<style>` element that a strict
   `style-src 'self'` CSP blocks (and no inline styles are used anywhere).
+- **Recent re-authentication:** sensitive mutations (API key create/revoke,
+  session revoke, refresh-family revoke) return `403 reauthentication_required`
+  until the session is freshly confirmed; the SPA opens a password dialog
+  (and a second-factor step if the account has MFA) via `/auth/reauthenticate`
+  and `/auth/reauthenticate/mfa`, then retries the original action. Read-only
+  admin lists do not require re-authentication. See ADR-0015.
 - **Secrets:** raw API keys are returned once by `POST /admin/api-keys` and
   shown in a one-time dialog; list responses contain only public ids, roles,
   scopes, and timestamps (no hashes or raw keys). TOTP secrets are never

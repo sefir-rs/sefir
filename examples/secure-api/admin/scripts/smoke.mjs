@@ -25,7 +25,11 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (message) => {
-    if (message.type() === "error" && !message.text().includes("401 (Unauthorized)")) {
+    if (
+      message.type() === "error" &&
+      !message.text().includes("401 (Unauthorized)") &&
+      !message.text().includes("403 (Forbidden)")
+    ) {
       errors.push(`console: ${message.text()}`);
     }
   });
@@ -50,6 +54,10 @@ try {
   await page.locator("input[type=checkbox]").first().check();
   await page.locator("#key-scopes").fill("todos:read");
   await page.getByRole("button", { name: "Create key", exact: true }).click();
+  // Sensitive admin mutations require recent re-authentication.
+  await page.waitForSelector("text=Confirm it's you", { timeout: 10_000 });
+  await page.locator("#reauth-password").fill("admin-demo-password");
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
   await page.waitForSelector("text=API key created", { timeout: 10_000 });
   const rawKey = await page.locator("code").first().textContent();
   if (!rawKey?.startsWith("sfk_")) {

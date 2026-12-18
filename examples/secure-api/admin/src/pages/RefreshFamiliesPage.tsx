@@ -4,6 +4,7 @@ import * as React from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { useReauth } from "../components/ReauthProvider";
 import { useToast } from "../components/Toast";
 import { Alert } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
@@ -29,6 +30,7 @@ type Filter = "all" | "active" | "revoked";
 export function RefreshFamiliesPage() {
   const families = useRequest(fetchRefreshFamilies);
   const { toast } = useToast();
+  const reauth = useReauth();
   const [filter, setFilter] = React.useState<Filter>("all");
   const [selected, setSelected] = React.useState<AdminRefreshFamily | null>(null);
   const [revoking, setRevoking] = React.useState(false);
@@ -63,7 +65,7 @@ export function RefreshFamiliesPage() {
     }
     setRevoking(true);
     try {
-      await revokeRefreshFamily(selected.familyId);
+      await reauth.run(() => revokeRefreshFamily(selected.familyId));
       toast({
         title: "Refresh family revoked",
         description: "The token family and its linked sessions are now invalid.",

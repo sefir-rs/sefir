@@ -41,6 +41,7 @@ use uuid::Uuid;
 
 const DEMO_HOST: &str = "127.0.0.1:3000";
 const REFRESH_TTL_DAYS: u64 = 14;
+const REAUTH_TTL_SECS: u64 = 300;
 
 // The admin SPA is built from `admin/` (Vite + React + Tailwind + shadcn/ui
 // style components) and embedded in the example binary so `cargo run` works
@@ -88,6 +89,19 @@ struct RefreshInput {
 #[derive(Debug, Deserialize, Schema)]
 #[serde(deny_unknown_fields)]
 struct MfaVerifyInput {
+    challenge: String,
+    code: String,
+}
+
+#[derive(Debug, Deserialize, Schema)]
+#[serde(deny_unknown_fields)]
+struct ReauthInput {
+    password: String,
+}
+
+#[derive(Debug, Deserialize, Schema)]
+#[serde(deny_unknown_fields)]
+struct ReauthVerifyInput {
     challenge: String,
     code: String,
 }
@@ -216,6 +230,7 @@ struct DemoState {
     mfa_factors: Arc<RwLock<HashMap<String, MfaFactor>>>,
     totp_config: TotpConfig,
     mfa_cipher: TotpSecretCipher,
+    recent_auth: RecentAuth,
     audit: Arc<MemoryAuditSink>,
     rbac: Rbac,
     todos: Arc<RwLock<BTreeMap<Uuid, StoredTodo>>>,
@@ -428,6 +443,7 @@ async fn enroll_mfa(
     user: AuthUser,
     State(state): State<DemoState>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    require_recent_session(&state, &user)?;
     let subject = user.subject().to_owned();
     let mut factors = state.mfa_factors.write().await;
     if factors.contains_key(&subject) {
@@ -511,45 +527,7 @@ async fn verify_mfa(
         ));
     }
 
-    let verified = {
-        let mut factors = state.mfa_factors.write().await;
-        let Some(factor) = factors.get_mut(&subject) else {
-            drop(factors);
-            state.throttle.record_failure(&username);
-            state.audit.record(
-                AuditEvent::new(AuditAction::MfaFailed, AuditOutcome::Failure)
-                    .with_subject(&subject)
-                    .with_reason("missing_factor"),
-            );
-            return Err(ApiError::unauthorized("Invalid authentication code."));
-        };
-        let code = input.code.trim();
-        let looks_like_totp = code.len() == usize::from(state.totp_config.digits)
-            && code.bytes().all(|byte| byte.is_ascii_digit());
-        if looks_like_totp {
-            match state.mfa_cipher.open(&subject, &factor.sealed_secret) {
-                Ok(secret) => match verify_totp(
-                    secret.expose_secret(),
-                    code,
-                    state.totp_config,
-                    SystemTime::now(),
-                    factor.last_used_step,
-                ) {
-                    Ok(Some(step)) => {
-                        factor.last_used_step = Some(step);
-                        true
-                    }
-                    Ok(None) | Err(_) => false,
-                },
-                Err(_) => false,
-            }
-        } else if let Some(index) = find_recovery_code(&factor.recovery_hashes, code) {
-            factor.recovery_hashes.remove(index);
-            true
-        } else {
-            false
-        }
-    };
+    let verified = verify_factor_code(&state, &subject, &input.code).await;
 
     if !verified {
         state.throttle.record_failure(&username);
@@ -584,6 +562,227 @@ async fn verify_mfa(
             "refreshToken": issued.refresh.token,
         }),
     )
+}
+
+async fn verify_factor_code(state: &DemoState, subject: &str, raw_code: &str) -> bool {
+    let mut factors = state.mfa_factors.write().await;
+    let Some(factor) = factors.get_mut(subject) else {
+        return false;
+    };
+    let code = raw_code.trim();
+    let looks_like_totp = code.len() == usize::from(state.totp_config.digits)
+        && code.bytes().all(|byte| byte.is_ascii_digit());
+    if looks_like_totp {
+        match state.mfa_cipher.open(subject, &factor.sealed_secret) {
+            Ok(secret) => match verify_totp(
+                secret.expose_secret(),
+                code,
+                state.totp_config,
+                SystemTime::now(),
+                factor.last_used_step,
+            ) {
+                Ok(Some(step)) => {
+                    factor.last_used_step = Some(step);
+                    true
+                }
+                Ok(None) | Err(_) => false,
+            },
+            Err(_) => false,
+        }
+    } else if let Some(index) = find_recovery_code(&factor.recovery_hashes, code) {
+        factor.recovery_hashes.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+fn session_id_for_reauth(user: &AuthUser) -> ApiResult<String> {
+    let context = user.context();
+    if context.method != AuthMethod::Session {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "reauth_session_required",
+            "Confirming your identity requires an active session.",
+        ));
+    }
+    context.session_id.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "reauth_session_required",
+            "Confirming your identity requires an active session.",
+        )
+    })
+}
+
+fn require_recent_session(state: &DemoState, user: &AuthUser) -> ApiResult<()> {
+    let session_id = session_id_for_reauth(user)?;
+    if !state.recent_auth.is_fresh(&session_id) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "reauthentication_required",
+            "Confirm your password to continue.",
+        ));
+    }
+    Ok(())
+}
+
+fn require_recent_admin(state: &DemoState, user: &AuthUser) -> ApiResult<()> {
+    user.require_role("admin")?;
+    require_recent_session(state, user)
+}
+
+fn username_for_subject(state: &DemoState, subject: &str) -> String {
+    state
+        .users
+        .iter()
+        .find_map(|(name, record)| (record.subject == subject).then(|| name.clone()))
+        .unwrap_or_else(|| subject.to_owned())
+}
+
+fn reauth_success_json(state: &DemoState, session_id: &str) -> ApiResult<serde_json::Value> {
+    let expires_at = state
+        .recent_auth
+        .mark(session_id)
+        .map_err(ApiError::internal_from)?;
+    Ok(serde_json::json!({
+        "reauthenticated": true,
+        "expiresIn": REAUTH_TTL_SECS,
+        "expiresAt": expires_at,
+    }))
+}
+
+#[post(
+    "/auth/reauthenticate",
+    tag = "auth",
+    summary = "Confirm the current password for sensitive admin actions"
+)]
+async fn reauthenticate(
+    user: AuthUser,
+    State(state): State<DemoState>,
+    Json(input): Json<ReauthInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let session_id = session_id_for_reauth(&user)?;
+    let subject = user.subject().to_owned();
+    let username = username_for_subject(&state, &subject);
+    if matches!(
+        state.throttle.check(&username),
+        LoginDecision::Throttled { .. }
+    ) {
+        state.audit.record(
+            AuditEvent::new(AuditAction::ReauthenticationFailed, AuditOutcome::Denied)
+                .with_subject(&subject)
+                .with_reason("login_throttled"),
+        );
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "login_throttled",
+            "Too many failed attempts. Please try again later.",
+        ));
+    }
+    let record = state.users.get(&username);
+    let valid = state.hasher.verify_or_dummy(
+        &input.password,
+        record.map(|record| record.password_hash.as_str()),
+    );
+    if !valid {
+        state.throttle.record_failure(&username);
+        state.audit.record(
+            AuditEvent::new(AuditAction::ReauthenticationFailed, AuditOutcome::Failure)
+                .with_subject(&subject)
+                .with_reason("invalid_password"),
+        );
+        return Err(ApiError::unauthorized("Invalid password."));
+    }
+
+    if state.mfa_factors.read().await.contains_key(&subject) {
+        let challenge = state
+            .mfa_challenges
+            .issue(&subject, user.context().roles.clone())
+            .map_err(ApiError::internal_from)?;
+        state.audit.record(
+            AuditEvent::new(AuditAction::MfaChallengeIssued, AuditOutcome::Success)
+                .with_subject(&subject)
+                .with_reason("reauthentication"),
+        );
+        return Ok(Json(serde_json::json!({
+            "mfaRequired": true,
+            "challenge": challenge.token,
+            "expiresIn": challenge.expires_in_secs,
+        })));
+    }
+
+    state.throttle.record_success(&username);
+    let result = reauth_success_json(&state, &session_id)?;
+    state.audit.record(
+        AuditEvent::new(AuditAction::Reauthenticated, AuditOutcome::Success)
+            .with_subject(&subject)
+            .with_method(user.method())
+            .with_target(&session_id)
+            .with_reason("password_reauthenticated"),
+    );
+    Ok(Json(result))
+}
+
+#[post(
+    "/auth/reauthenticate/mfa",
+    tag = "auth",
+    summary = "Complete re-authentication with a TOTP or recovery code"
+)]
+async fn reauthenticate_mfa(
+    user: AuthUser,
+    State(state): State<DemoState>,
+    Json(input): Json<ReauthVerifyInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let session_id = session_id_for_reauth(&user)?;
+    let subject = user.subject().to_owned();
+    let username = username_for_subject(&state, &subject);
+    if matches!(
+        state.throttle.check(&username),
+        LoginDecision::Throttled { .. }
+    ) {
+        state.audit.record(
+            AuditEvent::new(AuditAction::ReauthenticationFailed, AuditOutcome::Denied)
+                .with_subject(&subject)
+                .with_reason("login_throttled"),
+        );
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "login_throttled",
+            "Too many failed attempts. Please try again later.",
+        ));
+    }
+    let Some(challenge) = state.mfa_challenges.consume(&input.challenge) else {
+        state.audit.record(
+            AuditEvent::new(AuditAction::ReauthenticationFailed, AuditOutcome::Denied)
+                .with_subject(&subject)
+                .with_reason("invalid_reauthentication_challenge"),
+        );
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "mfa_challenge_invalid",
+            "Confirmation expired. Please start again.",
+        ));
+    };
+    if challenge.subject != subject || !verify_factor_code(&state, &subject, &input.code).await {
+        state.throttle.record_failure(&username);
+        state.audit.record(
+            AuditEvent::new(AuditAction::ReauthenticationFailed, AuditOutcome::Failure)
+                .with_subject(&subject)
+                .with_reason("invalid_code"),
+        );
+        return Err(ApiError::unauthorized("Invalid authentication code."));
+    }
+    state.throttle.record_success(&username);
+    let result = reauth_success_json(&state, &session_id)?;
+    state.audit.record(
+        AuditEvent::new(AuditAction::Reauthenticated, AuditOutcome::Success)
+            .with_subject(&subject)
+            .with_method(user.method())
+            .with_target(&session_id)
+            .with_reason("mfa_reauthenticated"),
+    );
+    Ok(Json(result))
 }
 
 #[post(
@@ -651,6 +850,9 @@ async fn logout(
     State(state): State<DemoState>,
     headers: HeaderMap,
 ) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
+    if let Some(session_id) = user.context().session_id.as_deref() {
+        state.recent_auth.revoke(session_id);
+    }
     if let Some(token) = state.sessions.extract_token(&headers) {
         state
             .sessions
@@ -885,7 +1087,7 @@ async fn admin_revoke_session(
     State(state): State<DemoState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<AdminActionResponse>> {
-    user.require_role("admin")?;
+    require_recent_admin(&state, &user)?;
     let removed = state
         .sessions
         .revoke_by_id(&id)
@@ -982,7 +1184,7 @@ async fn admin_revoke_refresh_family(
     State(state): State<DemoState>,
     Path(family_id): Path<String>,
 ) -> ApiResult<Json<AdminActionResponse>> {
-    user.require_role("admin")?;
+    require_recent_admin(&state, &user)?;
     let exists = state
         .refresh
         .list()
@@ -1106,7 +1308,7 @@ async fn admin_create_api_key(
     State(state): State<DemoState>,
     Validated(Json(input)): Validated<Json<CreateApiKeyInput>>,
 ) -> ApiResult<Json<CreatedApiKey>> {
-    user.require_role("admin")?;
+    require_recent_admin(&state, &user)?;
     let subject = input.subject.trim();
     if subject.is_empty() {
         return Err(ApiError::unprocessable_entity(
@@ -1197,7 +1399,7 @@ async fn admin_revoke_api_key(
     State(state): State<DemoState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<AdminActionResponse>> {
-    user.require_role("admin")?;
+    require_recent_admin(&state, &user)?;
     let removed = state
         .api_keys
         .revoke(&id)
@@ -1264,6 +1466,8 @@ pub fn app() -> App {
     let throttle = LoginLimiter::default_limiter();
     let mfa_challenges = MfaChallengeManager::default_manager();
     let mfa_cipher = TotpSecretCipher::generate().expect("MFA secret cipher");
+    let recent_auth =
+        RecentAuth::new(Duration::from_secs(REAUTH_TTL_SECS)).expect("recent auth config");
     let rbac = Rbac::new()
         .grant("member", "todos:read")
         .grant("member", "todos:write")
@@ -1287,6 +1491,7 @@ pub fn app() -> App {
         mfa_factors: Arc::new(RwLock::new(HashMap::new())),
         totp_config: TotpConfig::default(),
         mfa_cipher,
+        recent_auth,
         audit,
         rbac,
         todos: Arc::new(RwLock::new(BTreeMap::new())),
@@ -1304,6 +1509,8 @@ pub fn app() -> App {
             login,
             enroll_mfa,
             verify_mfa,
+            reauthenticate,
+            reauthenticate_mfa,
             refresh,
             logout,
             me,

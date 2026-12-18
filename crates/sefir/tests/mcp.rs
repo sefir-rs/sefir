@@ -57,6 +57,15 @@ fn app() -> App {
         .mcp(McpConfig::new().server_name("Sefir Test"))
 }
 
+fn assert_problem(response: &TestResponse, status: u16, code: &str) {
+    assert_eq!(response.status(), status, "body: {}", response.text());
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/problem+json")
+    );
+    assert_eq!(response.json::<Value>()["code"], code);
+}
+
 async fn rpc(client: &TestClient, method: &str, params: Value) -> TestResponse {
     let response = client
         .post("/mcp")
@@ -413,6 +422,56 @@ async fn protocol_errors_unknown_tools_and_bad_inputs_are_handled() {
     // Streamable HTTP GET is not offered (no server-initiated SSE stream).
     let get = client.get("/mcp").send().await;
     assert_eq!(get.status(), 405);
+}
+
+#[tokio::test]
+async fn optional_bearer_token_protects_every_mcp_request() {
+    let config = McpConfig::new().bearer_token("mcp-secret-token");
+    let debug = format!("{config:?}");
+    assert!(!debug.contains("mcp-secret-token"));
+    assert!(debug.contains("[REDACTED]"));
+    let client = TestClient::new(App::new().routes(routes![list_items]).mcp(config));
+
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+    let missing = client.post("/mcp").json(&init).send().await;
+    assert_problem(&missing, 401, "unauthorized");
+    assert_eq!(missing.header("www-authenticate"), Some("Bearer"));
+    assert_eq!(missing.header("cache-control"), Some("no-store"));
+
+    let wrong = client
+        .post("/mcp")
+        .bearer("wrong-token")
+        .json(&init)
+        .send()
+        .await;
+    assert_problem(&wrong, 401, "unauthorized");
+    let malformed = client
+        .post("/mcp")
+        .header("authorization", "Basic abc")
+        .json(&init)
+        .send()
+        .await;
+    assert_problem(&malformed, 401, "unauthorized");
+
+    let allowed = client
+        .post("/mcp")
+        .bearer("mcp-secret-token")
+        .json(&init)
+        .send()
+        .await;
+    assert_eq!(allowed.status(), 200, "{}", allowed.text());
+    assert_eq!(
+        allowed.json::<Value>()["result"]["protocolVersion"],
+        "2025-06-18"
+    );
+
+    let notification = client
+        .post("/mcp")
+        .bearer("mcp-secret-token")
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .send()
+        .await;
+    assert_eq!(notification.status(), 202);
 }
 
 #[tokio::test]

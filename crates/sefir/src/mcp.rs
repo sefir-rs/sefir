@@ -17,9 +17,11 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use http::{HeaderValue, StatusCode, header};
-use sefir_core::{RouteSpec, SefirState};
+use http::{HeaderMap, HeaderValue, StatusCode, header};
+use sefir_core::ApiError;
+use sefir_core::{RouteSpec, Secret, SefirState};
 use serde_json::{Map, Value, json};
+use subtle::ConstantTimeEq;
 
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -71,6 +73,12 @@ pub struct McpConfig {
     /// Set `true` to silence the production preflight warning when the
     /// endpoint is intentionally exposed behind your own access control.
     pub allow_in_production: bool,
+    /// Optional static bearer token required on every `/mcp` request via
+    /// `Authorization: Bearer <token>`. Stored in [`Secret`] so `Debug`
+    /// redacts it and it is zeroized on drop; missing/wrong credentials yield
+    /// `401 unauthorised` Problem Details with `WWW-Authenticate: Bearer`.
+    /// For AIs/tools, pass it through their MCP server headers config.
+    pub bearer_token: Option<Secret<String>>,
 }
 
 impl Default for McpConfig {
@@ -89,7 +97,24 @@ impl McpConfig {
             server_version: env!("CARGO_PKG_VERSION").to_owned(),
             instructions: None,
             allow_in_production: false,
+            bearer_token: None,
         }
+    }
+
+    /// Requires `Authorization: Bearer <token>` on every MCP request.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `token` is empty or contains whitespace.
+    #[must_use]
+    pub fn bearer_token(mut self, token: impl Into<String>) -> Self {
+        let token = token.into();
+        assert!(
+            !token.is_empty() && !token.chars().any(char::is_whitespace),
+            "MCP bearer token must be non-empty and contain no whitespace"
+        );
+        self.bearer_token = Some(Secret::new(token));
+        self
     }
 
     /// Sets the endpoint path.
@@ -170,7 +195,50 @@ pub(crate) fn attach(
     router.merge(mcp_router)
 }
 
-async fn mcp_post(Extension(context): Extension<Arc<McpContext>>, body: Bytes) -> Response {
+fn mcp_authorized(context: &McpContext, headers: &HeaderMap) -> bool {
+    let Some(expected) = &context.config.bearer_token else {
+        return true;
+    };
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Some((scheme, presented)) = value.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer")
+        || presented.is_empty()
+        || presented.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    bool::from(
+        expected
+            .expose_secret()
+            .as_bytes()
+            .ct_eq(presented.as_bytes()),
+    )
+}
+
+async fn mcp_post(
+    Extension(context): Extension<Arc<McpContext>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !mcp_authorized(&context, &headers) {
+        let mut response = ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "A valid MCP bearer token is required.",
+        )
+        .into_response();
+        let response_headers = response.headers_mut();
+        response_headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     let request: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(_) => {

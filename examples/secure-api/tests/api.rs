@@ -415,6 +415,26 @@ async fn mfa_enrollment_login_challenge_totp_and_recovery_codes() {
         .await;
     assert_problem(&no_csrf, 403, "csrf_failed");
 
+    // Enrollment requires a fresh re-authentication as well as CSRF.
+    let unconfirmed = client
+        .post("/auth/mfa/enroll")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .send()
+        .await;
+    assert_problem(&unconfirmed, 403, "reauthentication_required");
+    let reauth = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .json(&json!({ "password": "alice-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(reauth.status(), 200, "reauth failed: {}", reauth.text());
+    assert_eq!(reauth.json::<Value>()["reauthenticated"], true);
+
     let enroll = client
         .post("/auth/mfa/enroll")
         .header("host", HOST)
@@ -651,6 +671,15 @@ async fn admin_panel_apis_manage_users_sessions_refresh_families_keys_and_audit(
     let admin = login(&client, "admin", "admin-demo-password").await;
 
     // Enroll alice in MFA so the admin views show MFA state.
+    let alice_reauth = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .json(&json!({ "password": "alice-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(alice_reauth.status(), 200, "{}", alice_reauth.text());
     let enroll = client
         .post("/auth/mfa/enroll")
         .header("host", HOST)
@@ -702,6 +731,39 @@ async fn admin_panel_apis_manage_users_sessions_refresh_families_keys_and_audit(
             .expect("admin")["mfaEnrolled"],
         false
     );
+
+    // Sensitive admin mutations require recent re-authentication; wrong and
+    // missing confirmation attempts are audited.
+    let blocked = client
+        .post("/admin/api-keys")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .json(&json!({ "subject": "blocked", "roles": ["viewer"] }))
+        .send()
+        .await;
+    assert_problem(&blocked, 403, "reauthentication_required");
+    let wrong_reauth = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .json(&json!({ "password": "wrong-password" }))
+        .send()
+        .await;
+    assert_problem(&wrong_reauth, 401, "unauthorized");
+    let reauth = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header(CSRF_HEADER, &admin.csrf)
+        .json(&json!({ "password": "admin-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(reauth.status(), 200, "reauth failed: {}", reauth.text());
+    let reauth_body = reauth.json::<Value>();
+    assert_eq!(reauth_body["reauthenticated"], true);
+    assert_eq!(reauth_body["expiresIn"], 300);
 
     // API keys: create returns the raw key once; the list never contains it.
     let bad_roles = client
@@ -874,6 +936,27 @@ async fn admin_panel_apis_manage_users_sessions_refresh_families_keys_and_audit(
     assert_problem(&refresh_after, 401, "session_expired");
 
     // Audit filters and targeted admin events; raw API keys never appear.
+    let reauth_events = client
+        .get("/admin/audit?action=reauthenticated&subject=user-admin")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .json::<Vec<Value>>();
+    assert_eq!(reauth_events.len(), 1);
+    assert_eq!(reauth_events[0]["subject"], "user-admin");
+    let reauth_failures = client
+        .get("/admin/audit?action=reauthentication_failed")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await
+        .json::<Vec<Value>>();
+    assert!(
+        reauth_failures
+            .iter()
+            .any(|event| event["reason"] == "invalid_password")
+    );
     let filtered = client
         .get("/admin/audit?action=api_key_created&limit=10")
         .header("host", HOST)
@@ -1099,6 +1182,87 @@ async fn mcp_endpoint_exposes_demo_routes_and_openapi_to_ai_coding_tools() {
     // GET is not part of the endpoint.
     let get = client.get("/mcp").header("host", HOST).send().await;
     assert_eq!(get.status(), 405);
+}
+
+#[tokio::test]
+async fn reauthentication_requires_mfa_once_enrolled() {
+    let client = client();
+    let alice = login(&client, "alice", "alice-demo-password").await;
+    let first_reauth = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .json(&json!({ "password": "alice-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(first_reauth.status(), 200);
+    let enroll = client
+        .post("/auth/mfa/enroll")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .send()
+        .await;
+    assert_eq!(enroll.status(), 200);
+    let recovery = enroll.json::<Value>()["recoveryCodes"][0]
+        .as_str()
+        .expect("recovery code")
+        .to_owned();
+
+    let challenge = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .json(&json!({ "password": "alice-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(challenge.status(), 200, "{}", challenge.text());
+    let body = challenge.json::<Value>();
+    assert_eq!(body["mfaRequired"], true);
+    let token = body["challenge"].as_str().expect("challenge").to_owned();
+
+    let bad = client
+        .post("/auth/reauthenticate/mfa")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .json(&json!({ "challenge": token, "code": "not-a-code" }))
+        .send()
+        .await;
+    assert_problem(&bad, 401, "unauthorized");
+
+    let challenge = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .json(&json!({ "password": "alice-demo-password" }))
+        .send()
+        .await
+        .json::<Value>();
+    let token = challenge["challenge"].as_str().expect("challenge");
+    let verified = client
+        .post("/auth/reauthenticate/mfa")
+        .header("host", HOST)
+        .header("cookie", &alice.cookie)
+        .header(CSRF_HEADER, &alice.csrf)
+        .json(&json!({ "challenge": token, "code": recovery }))
+        .send()
+        .await;
+    assert_eq!(verified.status(), 200, "{}", verified.text());
+    assert_eq!(verified.json::<Value>()["reauthenticated"], true);
+
+    // A JWT/API-key style bearer principal cannot use session reauth.
+    let bearer = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .bearer("not-a-session-token")
+        .json(&json!({ "password": "alice-demo-password" }))
+        .send()
+        .await;
+    assert_problem(&bearer, 401, "unauthorized");
 }
 
 #[tokio::test]

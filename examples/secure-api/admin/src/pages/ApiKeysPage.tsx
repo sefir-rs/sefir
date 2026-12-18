@@ -13,6 +13,7 @@ import * as React from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { useReauth } from "../components/ReauthProvider";
 import { useToast } from "../components/Toast";
 import { Alert } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
@@ -76,6 +77,7 @@ function CreateApiKeyDialog({
   const [expiry, setExpiry] = React.useState("90");
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const reauth = useReauth();
 
   React.useEffect(() => {
     if (open) {
@@ -114,12 +116,14 @@ function CreateApiKeyDialog({
         .split(",")
         .map((scope) => scope.trim())
         .filter(Boolean);
-      const created = await createApiKey({
-        subject: subject.trim(),
-        roles,
-        scopes: parsedScopes,
-        expiresInDays: expiry === "never" ? null : Number(expiry),
-      });
+      const created = await reauth.run(() =>
+        createApiKey({
+          subject: subject.trim(),
+          roles,
+          scopes: parsedScopes,
+          expiresInDays: expiry === "never" ? null : Number(expiry),
+        }),
+      );
       onOpenChange(false);
       onCreated(created);
     } catch (caught) {
@@ -248,6 +252,7 @@ function CreateApiKeyDialog({
 export function ApiKeysPage() {
   const keys = useRequest(fetchApiKeys);
   const { toast } = useToast();
+  const reauth = useReauth();
   const [createOpen, setCreateOpen] = React.useState(false);
   const [created, setCreated] = React.useState<CreatedApiKey | null>(null);
   const [revealOpen, setRevealOpen] = React.useState(false);
@@ -285,7 +290,7 @@ export function ApiKeysPage() {
     }
     setRevoking(true);
     try {
-      await revokeApiKey(selected.id);
+      await reauth.run(() => revokeApiKey(selected.id));
       toast({
         title: "API key revoked",
         description: `Key ${shortId(selected.id, 8)} can no longer authenticate.`,

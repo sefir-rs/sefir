@@ -22,6 +22,8 @@ export const ACTION_OPTIONS = [
   "refresh_family_revoked",
   "api_key_created",
   "api_key_revoked",
+  "reauthenticated",
+  "reauthentication_failed",
 ] as const;
 
 export function ActionBadge({ action }: { action: string }) {

@@ -225,6 +225,19 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   `X-CSRF-Token`, stores the CSRF token only in memory/`sessionStorage`, and
   discards the refresh token. Browser smoke script covers the dialog/audit/
   theme/mobile/logout flows.
+- **Recent re-authentication:** `RecentAuth` tracks per-session freshness
+  windows (5 minutes in `secure-api`) keyed by public session id, bounded at
+  100,000 entries with fail-closed capacity and a redacted `Debug`. The example
+  verifies the current password under the login limiter (`/auth/reauthenticate`)
+  and, when MFA is enrolled, a single-use TOTP/recovery challenge
+  (`/auth/reauthenticate/mfa`) before marking the session. Sensitive admin and
+  MFA-enrollment mutations return `403 reauthentication_required` without a
+  fresh session (JWT/API keys get `403 reauth_session_required`); success and
+  failure emit `reauthenticated`/`reauthentication_failed` audit events with
+  public session target. Admin SPA `ReauthProvider` prompts and retries the
+  original mutation; nested dialog inert handling is reference-counted.
+  Entries are process-local and cleared on logout; multi-instance deployments
+  need shared storage.
 - **MCP endpoint (`mcp` feature, opt-in via `App::mcp`):** read-only
   JSON-RPC 2.0 Model Context Protocol over `POST` exposing registered route
   metadata, schemas, OpenAPI document, and Sefir conventions to AI coding
@@ -234,7 +247,10 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   `Cache-Control: no-store`; invalid JSON returns HTTP 400 JSON-RPC parse
   error. `App::validate_production()` flags the endpoint unless
   `McpConfig::allow_in_production(true)` is set behind explicit external
-  access control; body/URI/timeout/rate-limit/header middleware still applies.
+  access control; optional `McpConfig::bearer_token(...)` requires a static
+  `Authorization: Bearer` token (constant-time comparison, secret redacted in
+  `Debug`, zeroized on drop) and returns `401` with `WWW-Authenticate: Bearer`
+  otherwise; body/URI/timeout/rate-limit/header middleware still applies.
 - **Secure API example:** `examples/secure-api` combines login, session cookie,
   CSRF enforcement, refresh rotation with reuse detection, RBAC, ownership
   checks, audit log access, and the security middleware; its end-to-end tests

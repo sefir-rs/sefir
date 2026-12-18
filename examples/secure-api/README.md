@@ -23,6 +23,10 @@ authorization pieces together:
   `csrf_failed`, `refresh_reuse_detected`, `mfa_enrolled`, `mfa_verified`,
   `mfa_failed`, `session_revoked`, `refresh_family_revoked`, `api_key_created`,
   `api_key_revoked`, ...), filterable by admins
+- Recent re-authentication (`POST /auth/reauthenticate`, plus optional MFA
+  step at `/auth/reauthenticate/mfa`): sensitive admin mutations and MFA
+  enrollment require confirmation within 5 minutes; otherwise `403
+  reauthentication_required`; `examples/secure-api/admin` prompts and retries
 - Admin APIs protected by `require_role("admin")`: summary counts, users with
   MFA state, sessions (list/revoke), refresh-token families (list/revoke),
   API keys (list/create with one-time raw key/revoke), and audit filtering;

@@ -15,6 +15,7 @@ mod mfa;
 pub mod oidc;
 mod password;
 mod rbac;
+mod recent_auth;
 mod refresh;
 mod service;
 mod session;
@@ -42,6 +43,7 @@ pub use password::{
     Argon2Calibration, MIN_ITERATIONS, MIN_MEMORY_KIB, MIN_OUTPUT_BYTES, PasswordHasher,
 };
 pub use rbac::{AuthContext, AuthMethod, Rbac};
+pub use recent_auth::RecentAuth;
 pub use refresh::{
     IssuedRefreshToken, IssuedSessionTokens, LinkedRefreshRotation, MemoryRefreshTokenStore,
     RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore,

@@ -129,6 +129,20 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   detection (`assume_https(true)` or `trusted_proxies`); `trusted_proxies`
   alone is accepted as HTTPS detection. Tests cover each failure and the
   hardened/behind-proxy passing configurations.
+- MCP endpoint optional auth: `McpConfig::bearer_token(token)` (stored in
+  `Secret`, redacted `Debug`) enforces `Authorization: Bearer` with
+  constant-time comparison on every MCP request; failures return `401`
+  Problem Details with `WWW-Authenticate: Bearer`; tests cover missing,
+  malformed, wrong, and valid tokens plus notifications.
+- Recent re-authentication: `RecentAuth` in `sefir-auth` (bounded per-session
+  freshness windows, pruning, redacted Debug); `examples/secure-api`
+  `/auth/reauthenticate` (password + optional single-use TOTP/recovery
+  challenge) and 5-minute freshness checks on admin mutations and MFA
+  enrollment with `403 reauthentication_required` /
+  `reauth_session_required`; `reauthenticated` and `reauthentication_failed`
+  audit events; admin SPA `ReauthProvider` confirm-and-retry dialog with nested
+  dialog inert reference counting and `reauthentication_*` audit filters;
+  backend and browser smoke tests (ADR-0015).
 - Bounded multipart/form-data uploads (`Multipart`, `MultipartField`,
   `MultipartLimits` in `sefir-core`, re-exported from `sefir`/prelude):
   streaming chunk reads into bounded in-memory fields, default limits (32
@@ -196,7 +210,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   ADR-0009 (MFA helpers and per-account login throttling), ADR-0010
   (Argon2id parameter calibration), ADR-0011 (embedded admin panel
   template), ADR-0012 (encrypted TOTP secret storage), ADR-0013 (read-only
-  MCP endpoint), and ADR-0014 (bounded multipart uploads).
+  MCP endpoint), ADR-0014 (bounded multipart uploads), and ADR-0015 (recent
+  re-authentication).
 
 ### Added
 

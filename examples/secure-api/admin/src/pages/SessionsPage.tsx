@@ -4,6 +4,7 @@ import * as React from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { useReauth } from "../components/ReauthProvider";
 import { useToast } from "../components/Toast";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -28,6 +29,7 @@ type Filter = "all" | "active" | "expired";
 export function SessionsPage() {
   const sessions = useRequest(fetchSessions);
   const { toast } = useToast();
+  const reauth = useReauth();
   const [filter, setFilter] = React.useState<Filter>("all");
   const [selected, setSelected] = React.useState<AdminSession | null>(null);
   const [revoking, setRevoking] = React.useState(false);
@@ -51,7 +53,7 @@ export function SessionsPage() {
     }
     setRevoking(true);
     try {
-      await revokeSession(selected.id);
+      await reauth.run(() => revokeSession(selected.id));
       toast({
         title: "Session revoked",
         description: `Session ${shortId(selected.id, 8)} was removed immediately.`,

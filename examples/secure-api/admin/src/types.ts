@@ -86,6 +86,14 @@ export interface AdminActionResponse {
   id: string;
 }
 
+export interface ReauthResponse {
+  reauthenticated?: boolean;
+  expiresIn?: number;
+  expiresAt?: number;
+  mfaRequired?: boolean;
+  challenge?: string;
+}
+
 export interface AuditEvent {
   action: string;
   outcome: "success" | "failure" | "denied" | string;

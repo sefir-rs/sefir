@@ -45,6 +45,10 @@ pub enum AuditAction {
     ApiKeyCreated,
     /// An administrator revoked an API key.
     ApiKeyRevoked,
+    /// An authenticated session completed a recent re-authentication.
+    Reauthenticated,
+    /// A recent re-authentication attempt failed.
+    ReauthenticationFailed,
 }
 
 impl AuditAction {
@@ -69,6 +73,8 @@ impl AuditAction {
             Self::RefreshFamilyRevoked => "refresh_family_revoked",
             Self::ApiKeyCreated => "api_key_created",
             Self::ApiKeyRevoked => "api_key_revoked",
+            Self::Reauthenticated => "reauthenticated",
+            Self::ReauthenticationFailed => "reauthentication_failed",
         }
     }
 }
@@ -298,6 +304,11 @@ mod tests {
             (AuditAction::RefreshFamilyRevoked, "refresh_family_revoked"),
             (AuditAction::ApiKeyCreated, "api_key_created"),
             (AuditAction::ApiKeyRevoked, "api_key_revoked"),
+            (AuditAction::Reauthenticated, "reauthenticated"),
+            (
+                AuditAction::ReauthenticationFailed,
+                "reauthentication_failed",
+            ),
         ];
         for (action, expected) in cases {
             assert_eq!(action.as_str(), expected);

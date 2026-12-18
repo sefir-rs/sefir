@@ -49,6 +49,11 @@ mutating state, or exposing secrets.
   `sefir://openapi` (OpenAPI JSON), and `sefir://framework` (Markdown guide for
   adding validated routes). Prompts: `sefir_route_guide` with an optional
   `task` argument returning a route implementation checklist.
+- Optional static auth: `McpConfig::bearer_token(token)` stores the token in
+  `Secret` (redacted Debug, zeroized on drop) and requires
+  `Authorization: Bearer <token>` on every POST (including notifications),
+  compared in constant time. Missing, malformed, or wrong credentials return
+  `401` Problem Details with `WWW-Authenticate: Bearer` and `no-store`.
 - Security posture: the endpoint never executes handlers, reads application
   state, or includes secrets/tokens. It exposes route and schema metadata much
   like OpenAPI, but `include_hidden`/the routes resource reveal hidden routes,
@@ -73,7 +78,9 @@ mutating state, or exposing secrets.
 - The endpoint is read-only metadata; it does not compile code, run tests, or
   call handlers. It exposes no admin mutation tools. Clients must still follow
   the application's auth/RBAC rules when making normal HTTP calls.
-- No authentication is built into the MCP endpoint itself; production use
-  requires explicit opt-in plus external protection, or future integration
-  with Sefir auth extractors. The route/OpenAPI snapshot is taken at router
+- The only built-in auth is the optional shared static bearer token; there is
+  no per-user/RBAC integration or token rotation built in yet. Production use
+  still requires explicit opt-in plus external protection or the bearer token
+  over TLS, and tests cover missing/malformed/wrong/valid tokens. Future work:
+  Sefir auth-extractor integration and client compatibility matrix. The route/OpenAPI snapshot is taken at router
   finalization; dynamic route changes are not a Sefir feature.
