@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 #[cfg(feature = "openapi")]
 use sefir_core::RouteSpec;
-use sefir_core::{ApiError, RouteEntry, SefirState};
+use sefir_core::{ApiError, DebugSettings, RouteEntry, SefirState};
 #[cfg(feature = "docs")]
 use sefir_openapi::docs_html;
 #[cfg(feature = "openapi")]
@@ -72,6 +72,7 @@ pub struct App {
     observe: Option<sefir_observe::ObserveConfig>,
     #[cfg(feature = "data")]
     idempotency: Option<sefir_data::Idempotency>,
+    debug_settings: DebugSettings,
 }
 
 impl Default for App {
@@ -102,6 +103,7 @@ impl App {
             observe: None,
             #[cfg(feature = "data")]
             idempotency: None,
+            debug_settings: DebugSettings::default(),
         }
     }
 
@@ -206,6 +208,17 @@ impl App {
         self
     }
 
+    /// Registers explicit debug-only switches for production preflight.
+    ///
+    /// These flags are disabled by default; enabling any makes
+    /// [`App::production_issues`] report an issue so a misconfigured debug
+    /// deployment cannot silently pass `validate_production()`.
+    #[must_use]
+    pub fn debug_settings(mut self, settings: DebugSettings) -> Self {
+        self.debug_settings = settings;
+        self
+    }
+
     /// Enables the read-only MCP endpoint (JSON-RPC 2.0 over HTTP `POST`).
     ///
     /// AI coding assistants can connect to the endpoint and inspect registered
@@ -281,6 +294,11 @@ impl App {
                 "MCP endpoint is enabled for AI coding assistants; disable .mcp(...) in production or set McpConfig::allow_in_production(true) behind your own access control",
             );
         }
+        #[cfg(feature = "observe")]
+        if let Some(observe) = &self.observe {
+            issues.extend(observe.production_issues());
+        }
+        issues.extend(self.debug_settings.production_issues());
         issues
     }
 
@@ -375,6 +393,30 @@ impl App {
         #[cfg(feature = "observe")]
         let observe_metrics = if let Some(config) = self.observe.take() {
             let metrics = sefir_observe::Metrics::new();
+            #[cfg(feature = "otel")]
+            let otel_layer = match config.otel.clone() {
+                Some(otel_config) => {
+                    let buffer = sefir_observe::OtelTraceBuffer::new();
+                    match sefir_observe::OtelExporter::start(
+                        metrics.clone(),
+                        buffer.clone(),
+                        otel_config,
+                    ) {
+                        Ok(exporter) => {
+                            self.state.insert(exporter);
+                            Some(axum::middleware::from_fn_with_state(
+                                buffer,
+                                sefir_observe::otel_trace_middleware,
+                            ))
+                        }
+                        Err(error) => {
+                            tracing::error!(%error, "OTEL exporter configuration is invalid");
+                            None
+                        }
+                    }
+                }
+                None => None,
+            };
             if let Some(path) = config.metrics_path.clone() {
                 let metrics = metrics.clone();
                 router = router.route(
@@ -396,9 +438,23 @@ impl App {
                     router = router.route(&path, get(sefir_observe::readiness));
                 }
             }
-            Some(metrics)
+            #[cfg(feature = "otel")]
+            {
+                (Some(metrics), otel_layer)
+            }
+            #[cfg(not(feature = "otel"))]
+            {
+                Some(metrics)
+            }
         } else {
-            None
+            #[cfg(feature = "otel")]
+            {
+                (None, None)
+            }
+            #[cfg(not(feature = "otel"))]
+            {
+                None
+            }
         };
 
         let router = router
@@ -432,13 +488,28 @@ impl App {
             )),
             None => router,
         };
-        #[cfg(feature = "observe")]
+        #[cfg(all(feature = "observe", not(feature = "otel")))]
         let router = match observe_metrics {
             Some(metrics) => router.layer(axum::middleware::from_fn_with_state(
                 metrics,
                 sefir_observe::middleware,
             )),
             None => router,
+        };
+        #[cfg(feature = "otel")]
+        let router = {
+            let (metrics, otel_layer) = observe_metrics;
+            let router = match metrics {
+                Some(metrics) => router.layer(axum::middleware::from_fn_with_state(
+                    metrics,
+                    sefir_observe::middleware,
+                )),
+                None => router,
+            };
+            match otel_layer {
+                Some(layer) => router.layer(layer),
+                None => router,
+            }
         };
         router.with_state(self.state)
     }

@@ -11,8 +11,12 @@
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sefir::init_tracing();
-    sefir_example_secure_api::app()
-        .serve("127.0.0.1:3000".parse()?)
-        .await?;
+    let app = match std::env::var("REDIS_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            sefir_example_secure_api::app_with_redis(url.trim()).await?
+        }
+        _ => sefir_example_secure_api::app(),
+    };
+    app.serve("127.0.0.1:3000".parse()?).await?;
     Ok(())
 }

@@ -11,6 +11,7 @@ import { RefreshFamiliesPage } from "./pages/RefreshFamiliesPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { UsersPage } from "./pages/UsersPage";
 import { clearCsrfToken, fetchMe, hasStoredSession, logout } from "./lib/api";
+import { useI18n } from "./lib/i18n";
 import type { Me, PageKey } from "./types";
 
 const PAGE_KEYS: PageKey[] = [
@@ -28,6 +29,7 @@ function pageFromHash(): PageKey {
 }
 
 export default function App() {
+  const { t } = useI18n();
   const [status, setStatus] = React.useState<"loading" | "anonymous" | "authenticated">(
     "loading",
   );
@@ -72,7 +74,7 @@ export default function App() {
       setUser(null);
       setStatus("anonymous");
       setPage("overview");
-      setNotice("Your session has expired. Please sign in again.");
+      setNotice(t("Your session has expired. Please sign in again."));
       clearCsrfToken();
     };
     window.addEventListener("sefir:unauthorized", onUnauthorized);
@@ -103,7 +105,7 @@ export default function App() {
     }
     setUser(null);
     setStatus("anonymous");
-    setNotice("You have been signed out.");
+    setNotice(t("You have been signed out."));
   };
 
   if (status === "loading") {
@@ -112,7 +114,7 @@ export default function App() {
         <div className="flex flex-col items-center gap-3">
           <BrandMark className="h-12 w-12 animate-pulse shadow-xl shadow-black/15" alt="" />
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
-            Loading admin console
+            {t("Loading admin console")}
           </p>
         </div>
       </div>

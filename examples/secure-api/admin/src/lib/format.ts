@@ -1,28 +1,38 @@
-const dateTimeFormatter = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
+import { getActiveLocale, translate } from "./i18n";
 
-const dateFormatter = new Intl.DateTimeFormat("en-US", {
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-});
+function intlLocale(): string {
+  return getActiveLocale() === "tr" ? "tr-TR" : "en-US";
+}
+
+function dateTimeFormatter(): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(intlLocale(), {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function dateFormatter(): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(intlLocale(), {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
 
 export function formatDateTime(unixSeconds?: number | null): string {
   if (unixSeconds === undefined || unixSeconds === null) {
     return "—";
   }
-  return dateTimeFormatter.format(new Date(unixSeconds * 1000));
+  return dateTimeFormatter().format(new Date(unixSeconds * 1000));
 }
 
 export function formatDate(unixSeconds?: number | null): string {
   if (unixSeconds === undefined || unixSeconds === null) {
-    return "Never";
+    return translate(getActiveLocale(), "Never");
   }
-  return dateFormatter.format(new Date(unixSeconds * 1000));
+  return dateFormatter().format(new Date(unixSeconds * 1000));
 }
 
 export function formatRelative(unixSeconds?: number | null): string {
@@ -31,7 +41,7 @@ export function formatRelative(unixSeconds?: number | null): string {
   }
   const deltaSeconds = unixSeconds - Math.floor(Date.now() / 1000);
   const absolute = Math.abs(deltaSeconds);
-  const formatter = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
+  const formatter = new Intl.RelativeTimeFormat(intlLocale(), { numeric: "auto" });
   if (absolute < 60) {
     return formatter.format(deltaSeconds, "second");
   }

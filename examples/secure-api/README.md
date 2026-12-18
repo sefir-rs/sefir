@@ -37,7 +37,9 @@ authorization pieces together:
   HTTP client entries are in [`.mcp.json`](.mcp.json) (including the optional
   third-party `rust-mcp-server` dev tools when installed); see the root README
   and ADR-0013
-- **Admin panel template** at `/admin` (React 19 + Vite + Tailwind v4 +
+- **Admin panel template** at `/admin` (English/Turkish localization,
+  recent-auth-gated user create/edit/delete dialogs, paginated admin lists,
+  React 19 + Vite + Tailwind v4 +
   shadcn-style Radix/Lucide components), embedded in the binary with strict
   self-only CSP and light/dark responsive UI; see
   [`admin/README.md`](admin/README.md)

@@ -13,12 +13,14 @@ import * as React from "react";
 
 import iconUrl from "../assets/sefir-icon.svg";
 import { BrandMark } from "../components/Brand";
+import { LocaleToggle } from "../components/LocaleToggle";
 import { ThemeToggle } from "../components/ThemeProvider";
 import { Alert } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { ApiError, errorMessage, fetchMe, login, verifyMfa } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import type { Me } from "../types";
 
 const HIGHLIGHTS = [
@@ -48,6 +50,7 @@ export function LoginPage({
   notice?: string | null;
   onNoticeClear?: () => void;
 }) {
+  const { t } = useI18n();
   const [username, setUsername] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
@@ -64,7 +67,7 @@ export function LoginPage({
     onNoticeClear?.();
     setError(null);
     if (!username.trim() || !password) {
-      setError("Enter your username and password.");
+      setError(t("Enter your username and password."));
       return;
     }
     setLoading(true);
@@ -92,7 +95,7 @@ export function LoginPage({
     }
     setError(null);
     if (!mfaCode.trim()) {
-      setError("Enter a code from your authenticator app or a recovery code.");
+      setError(t("Enter a code from your authenticator app or a recovery code."));
       return;
     }
     setLoading(true);
@@ -105,7 +108,7 @@ export function LoginPage({
       // must restart from the password step after any failed attempt.
       const message =
         caught instanceof ApiError && caught.code === "unauthorized"
-          ? "Invalid authentication code. Please sign in again."
+          ? t("Invalid authentication code. Please sign in again.")
           : errorMessage(caught);
       setChallenge(null);
       setMfaCode("");
@@ -130,7 +133,8 @@ export function LoginPage({
 
   return (
     <div className="auth-surface relative min-h-screen">
-      <div className="absolute right-4 top-4 z-20 sm:right-6 sm:top-6">
+      <div className="absolute right-4 top-4 z-20 flex items-center gap-2 sm:right-6 sm:top-6">
+        <LocaleToggle />
         <ThemeToggle />
       </div>
 
@@ -141,7 +145,7 @@ export function LoginPage({
             <div className="leading-tight">
               <p className="text-lg font-semibold tracking-tight">Sefir</p>
               <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-300/60">
-                Admin Console
+                {t("Admin Console")}
               </p>
             </div>
           </div>
@@ -149,14 +153,13 @@ export function LoginPage({
           <div className="relative z-10 my-auto max-w-xl py-14">
             <span className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] uppercase tracking-[0.14em] text-amber-100/85">
               <Sparkles className="size-3.5 text-amber-300" />
-              Secure API workspace
+              {t("Secure API workspace")}
             </span>
             <h1 className="mt-5 text-[40px] font-semibold leading-[1.08] tracking-tight text-balance xl:text-[46px]">
-              Operate your API with calm confidence.
+              {t("Operate your API with calm confidence.")}
             </h1>
             <p className="mt-5 max-w-md text-[15px] leading-relaxed text-slate-300/70">
-              A focused control room for authentication, sessions, keys, and the audit trail —
-              wired straight into Sefir&apos;s secure defaults.
+              {t("A focused control room for authentication, sessions, keys, and the audit trail — wired straight into Sefir's secure defaults.")}
             </p>
 
             <ul className="mt-10 space-y-4">
@@ -168,9 +171,9 @@ export function LoginPage({
                       <Icon className="size-4" />
                     </span>
                     <div>
-                      <p className="text-sm font-medium text-white">{item.title}</p>
+                      <p className="text-sm font-medium text-white">{t(item.title)}</p>
                       <p className="mt-0.5 text-sm leading-relaxed text-slate-300/60">
-                        {item.body}
+                        {t(item.body)}
                       </p>
                     </div>
                   </li>
@@ -181,7 +184,7 @@ export function LoginPage({
 
           <div className="relative z-10 flex items-center gap-2 text-xs text-slate-400/80">
             <ShieldCheck className="size-4 text-cyan-300/80" />
-            Secure by default. Built for Sefir.
+            {t("Secure by default. Built for Sefir.")}
           </div>
 
           <img
@@ -199,7 +202,7 @@ export function LoginPage({
               <div className="leading-tight">
                 <p className="text-lg font-semibold tracking-tight">Sefir</p>
                 <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                  Admin Console
+                  {t("Admin Console")}
                 </p>
               </div>
             </div>
@@ -209,13 +212,13 @@ export function LoginPage({
                 <>
                   <div className="mb-6">
                     <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
-                      Welcome back
+                      {t("Welcome back")}
                     </p>
                     <h2 className="mt-2 text-2xl font-semibold tracking-tight">
-                      Sign in to continue
+                      {t("Sign in to continue")}
                     </h2>
                     <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                      Use an administrator account for this workspace.
+                      {t("Use an administrator account for this workspace.")}
                     </p>
                   </div>
 
@@ -234,7 +237,7 @@ export function LoginPage({
 
                   <form onSubmit={handleLogin} className="space-y-4" noValidate>
                     <div className="space-y-2">
-                      <Label htmlFor="login-username">Username</Label>
+                      <Label htmlFor="login-username">{t("Username")}</Label>
                       <Input
                         id="login-username"
                         name="username"
@@ -249,7 +252,7 @@ export function LoginPage({
 
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
-                        <Label htmlFor="login-password">Password</Label>
+                        <Label htmlFor="login-password">{t("Password")}</Label>
                       </div>
                       <div className="relative">
                         <Input
@@ -257,7 +260,7 @@ export function LoginPage({
                           name="password"
                           type={showPassword ? "text" : "password"}
                           autoComplete="current-password"
-                          placeholder="Enter your password"
+                          placeholder={t("Enter your password")}
                           value={password}
                           onChange={(event) => setPassword(event.target.value)}
                           disabled={loading}
@@ -267,7 +270,7 @@ export function LoginPage({
                           type="button"
                           onClick={() => setShowPassword((current) => !current)}
                           className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          aria-label={showPassword ? "Hide password" : "Show password"}
+                          aria-label={showPassword ? t("Hide password") : t("Show password")}
                         >
                           {showPassword ? (
                             <EyeOff className="size-4" />
@@ -280,7 +283,7 @@ export function LoginPage({
 
                     <Button type="submit" className="mt-2 h-10 w-full" disabled={loading}>
                       {loading ? <Loader2 className="animate-spin" /> : null}
-                      {loading ? "Signing in…" : "Sign in"}
+                      {loading ? t("Signing in…") : t("Sign in")}
                     </Button>
                   </form>
 
@@ -288,7 +291,7 @@ export function LoginPage({
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-                          Demo workspace
+                          {t("Demo workspace")}
                         </p>
                         <p className="mt-1 break-all font-mono text-[11px] leading-relaxed text-foreground sm:text-xs">
                           admin / admin-demo-password
@@ -300,7 +303,7 @@ export function LoginPage({
                         onClick={fillDemoAdmin}
                         disabled={loading}
                       >
-                        Use demo
+                        {t("Use demo")}
                       </Button>
                     </div>
                   </div>
@@ -312,15 +315,13 @@ export function LoginPage({
                       <ShieldCheck className="size-5" />
                     </div>
                     <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
-                      Two-factor verification
+                      {t("Two-factor verification")}
                     </p>
                     <h2 className="mt-2 text-2xl font-semibold tracking-tight">
-                      Confirm it&apos;s you
+                      {t("Confirm it's you")}
                     </h2>
                     <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                      Enter the 6-digit code from your authenticator app for{" "}
-                      <span className="font-medium text-foreground">{username.trim()}</span>, or
-                      use one of your recovery codes.
+                      {t("Enter the 6-digit code from your authenticator app for {username}, or use one of your recovery codes.", { username: username.trim() })}
                     </p>
                   </div>
 
@@ -332,28 +333,27 @@ export function LoginPage({
 
                   <form onSubmit={handleVerify} className="space-y-4" noValidate>
                     <div className="space-y-2">
-                      <Label htmlFor="login-mfa-code">Authentication code</Label>
+                      <Label htmlFor="login-mfa-code">{t("Authentication code")}</Label>
                       <Input
                         id="login-mfa-code"
                         name="code"
                         inputMode="text"
                         autoComplete="one-time-code"
                         autoFocus
-                        placeholder="123456 or recovery code"
+                        placeholder={t("123456 or recovery code")}
                         value={mfaCode}
                         onChange={(event) => setMfaCode(event.target.value)}
                         disabled={loading}
                         className="h-10 font-mono tracking-wide"
                       />
                       <p className="text-xs leading-relaxed text-muted-foreground">
-                        The challenge is single-use and expires in 5 minutes. A failed attempt
-                        requires starting over.
+                        {t("The challenge is single-use and expires in 5 minutes. A failed attempt requires starting over.")}
                       </p>
                     </div>
 
                     <Button type="submit" className="h-10 w-full" disabled={loading}>
                       {loading ? <Loader2 className="animate-spin" /> : null}
-                      {loading ? "Verifying…" : "Verify and sign in"}
+                      {loading ? t("Verifying…") : t("Verify and sign in")}
                     </Button>
 
                     <Button
@@ -363,7 +363,7 @@ export function LoginPage({
                       disabled={loading}
                     >
                       <ArrowLeft />
-                      Use another account
+                      {t("Use another account")}
                     </Button>
                   </form>
                 </>
@@ -371,7 +371,7 @@ export function LoginPage({
             </div>
 
             <p className="mt-5 text-center text-xs leading-relaxed text-muted-foreground">
-              Local development template · Session cookie and CSRF protected
+              {t("Local development template · Session cookie and CSRF protected")}
             </p>
           </div>
         </section>

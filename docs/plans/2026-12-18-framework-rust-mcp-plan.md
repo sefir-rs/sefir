@@ -266,14 +266,36 @@ and docs/CI gates green; API/diff checks available.
 with SBOM/provenance; no open critical/high findings; sustained fuzz/soak and
 ZAP reports recorded; independent audit result or explicit unaudited labeling.
 
-**Implementation progress:** Phase 0 (readiness redaction, docs drift, CI
-all-features/MSRV/mdBook/machete/duplicate/template gates, fallible config
-builders) is implemented in commit `dc2ad69`. Phase 1 first slice (advisory
-migration lock, `DatabaseConfig`, idempotency budgets, durable production
-auth/audit/cleanup, MCP `McpAuthorizer`, ADR-0021) is implemented in the
-current slice; remaining Phase 1 items (shared idempotency stores, built-in
-MCP Rbac adapter/client matrix, persistent MFA challenge/key rotation, OIDC
-callback/live-provider tests) remain open.
+**Implementation progress (updated 2026-12-19):**
+- Phase 0 (commit `dc2ad69`): readiness redaction, docs drift, CI
+  all-features/MSRV/mdBook/machete/duplicate/template gates, fallible config
+  builders, panic/allowlist review.
+- Phase 1: advisory migration lock, `DatabaseConfig`, idempotency entry/byte
+  budgets, durable production auth/audit/cleanup, MCP authorizer (ADR-0021);
+  shared Redis/PostgreSQL idempotency stores (ADR-0022); MCP RBAC adapter,
+  operation-aware hook, hidden-route policy, HTTP-boundary tests, handshake
+  conformance and `mcp_json` fuzz target (ADR-0023); persistent MFA
+  challenges, recent-auth/login-throttle stores and shared wiring (ADR-0024);
+  key provider/versioned cipher/audit key rotation (ADR-0025); OIDC callback
+  helpers, store, RSA/EC/error/skew fixtures and provider refresh/logout scope
+  decision (ADR-0026).
+- Phase 2: disk-spooled `SpooledMultipart`, upload validation helpers,
+  415 `Content-Encoding` policy and `multipart` fuzz target (ADR-0027); OTLP/
+  HTTP JSON metrics/traces export, W3C trace propagation, bounded span buffer,
+  custom metric cardinality cap and preflight config/debug checks (ADR-0028);
+  compiled security cookbook and FastAPI/Axum migration guide.
+- Phase 3 & ongoing: release/SBOM/ZAP/mutation/load-soak automation hooks
+  (ADR-0029); batched/remote audit spooling, `MfaFactorService` stores,
+  mounted key-ring provider, admin user CRUD backend, bilingual EN/TR admin
+  SPA and browser smoke coverage (ADR-0030).
+- Remaining explicit blockers/non-goals: external org/domain/crates.io trusted
+  publishing, interactive third-party MCP/OIDC live credentials and ZAP/
+  mutation/sustained soak-fuzz evidence, independent security audit and
+  `cargo-semver-checks` baseline (all external); managed cloud KMS SDK
+  provider (external credentials); framework HTTP TOTP endpoints and a
+  persistent production admin SPA (application/product-owned; reference
+  handlers/panel use a demo store — ADR-0030); `minimal`/`rest` templates
+  have no auth stores requiring cleanup.
 
 ## 5. Recommended first implementation slice
 

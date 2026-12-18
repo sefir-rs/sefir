@@ -10,9 +10,12 @@
 //! HttpOnly cookie or a server-side store keyed by `state`) and for deleting it
 //! once the callback has been processed (single use).
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::Algorithm;
@@ -161,6 +164,225 @@ pub struct OidcAuthorization {
     pub transaction: OidcLoginTransaction,
 }
 
+/// Parsed callback query from the provider redirect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OidcCallback {
+    /// Successful authorization response with `code` and `state`.
+    Success {
+        /// Authorization code to exchange at the token endpoint.
+        code: String,
+        /// CSRF state value that selects the stored transaction.
+        state: String,
+    },
+    /// Provider error response (`error`, optional `error_description`, and
+    /// optional `state` when the provider included one).
+    ProviderError {
+        /// OAuth/OIDC error code (for example `access_denied`).
+        error: String,
+        /// Optional provider-provided description.
+        description: Option<String>,
+        /// State value, when present, so the stored transaction can be removed.
+        state: Option<String>,
+    },
+}
+
+fn callback_param(pairs: &[(String, String)], key: &str) -> Result<Option<String>, OidcError> {
+    let mut value = None;
+    for (name, candidate) in pairs {
+        if name == key {
+            if value.is_some() {
+                return Err(OidcError::Callback(format!("duplicate `{key}` parameter")));
+            }
+            value = Some(candidate.clone());
+        }
+    }
+    Ok(value)
+}
+
+/// Parses an OIDC callback query string (with or without a leading `?`).
+///
+/// Duplicate `code`, `state`, `error`, or `error_description` parameters are
+/// rejected. Unknown parameters (`iss`, `scope`, `session_state`, ...) are
+/// ignored.
+///
+/// # Errors
+///
+/// Returns [`OidcError::Callback`] for duplicate parameters, an empty error or
+/// code, a response containing both `code` and `error`, or missing required
+/// success fields.
+pub fn parse_oidc_callback(query: &str) -> Result<OidcCallback, OidcError> {
+    let query = query.strip_prefix('?').unwrap_or(query);
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    let error = callback_param(&pairs, "error")?;
+    let description =
+        callback_param(&pairs, "error_description")?.filter(|value| !value.trim().is_empty());
+    let state = callback_param(&pairs, "state")?;
+    let code = callback_param(&pairs, "code")?;
+    if let Some(error) = error {
+        if error.trim().is_empty() {
+            return Err(OidcError::Callback(
+                "provider error parameter is empty".to_owned(),
+            ));
+        }
+        if code.is_some_and(|code| !code.trim().is_empty()) {
+            return Err(OidcError::Callback(
+                "callback contains both code and error parameters".to_owned(),
+            ));
+        }
+        return Ok(OidcCallback::ProviderError {
+            error: error.trim().to_owned(),
+            description,
+            state: state.filter(|state| !state.trim().is_empty()),
+        });
+    }
+    let Some(code) = code.filter(|code| !code.trim().is_empty()) else {
+        return Err(OidcError::Callback(
+            "callback is missing a non-empty code".to_owned(),
+        ));
+    };
+    let Some(state) = state.filter(|state| !state.trim().is_empty()) else {
+        return Err(OidcError::Callback(
+            "callback is missing a non-empty state".to_owned(),
+        ));
+    };
+    Ok(OidcCallback::Success { code, state })
+}
+
+/// Async storage for login transactions between `begin_login` and the
+/// callback. Implementations must remove the transaction on `take` so a
+/// `state` can be used at most once.
+#[async_trait]
+pub trait OidcTransactionStore: Send + Sync {
+    /// Stores `transaction` keyed by `state`; implementations should reject
+    /// duplicates and bound capacity after pruning expired entries.
+    async fn insert(
+        &self,
+        state: &str,
+        transaction: OidcLoginTransaction,
+        now_secs: u64,
+    ) -> Result<(), crate::AuthError>;
+
+    /// Atomically removes and returns a live transaction for `state` at
+    /// `now_secs`. Expired transactions are removed and return `Ok(None)`.
+    async fn take(
+        &self,
+        state: &str,
+        now_secs: u64,
+    ) -> Result<Option<OidcLoginTransaction>, crate::AuthError>;
+
+    /// Deletes transactions expired at or before `now_secs`.
+    async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, crate::AuthError>;
+}
+
+const MAX_OIDC_TRANSACTIONS: usize = 10_000;
+
+/// Process-local [`OidcTransactionStore`] for demos/tests; deployments should
+/// use a shared store keyed by state (or a short-lived encrypted cookie).
+#[derive(Debug)]
+pub struct MemoryOidcTransactionStore {
+    entries: Mutex<HashMap<String, OidcLoginTransaction>>,
+    max_entries: usize,
+}
+
+impl Default for MemoryOidcTransactionStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemoryOidcTransactionStore {
+    /// Creates a store bounded to 10,000 pending transactions.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_max_entries(MAX_OIDC_TRANSACTIONS)
+    }
+
+    /// Creates a store with an explicit capacity.
+    #[must_use]
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            max_entries,
+        }
+    }
+
+    /// Returns the number of currently stored transactions.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Returns `true` when no transactions are stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[async_trait]
+impl OidcTransactionStore for MemoryOidcTransactionStore {
+    async fn insert(
+        &self,
+        state: &str,
+        transaction: OidcLoginTransaction,
+        now_secs: u64,
+    ) -> Result<(), crate::AuthError> {
+        if state.is_empty() || state.len() > 512 {
+            return Err(crate::AuthError::Config(
+                "OIDC transaction state must be 1..=512 bytes".to_owned(),
+            ));
+        }
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.retain(|_, entry| entry.expires_at > now_secs);
+        if entries.len() >= self.max_entries {
+            return Err(crate::AuthError::Store(
+                "too many pending OIDC login transactions; retry later".to_owned(),
+            ));
+        }
+        if entries.contains_key(state) {
+            return Err(crate::AuthError::Store(
+                "OIDC transaction state already exists".to_owned(),
+            ));
+        }
+        entries.insert(state.to_owned(), transaction);
+        Ok(())
+    }
+
+    async fn take(
+        &self,
+        state: &str,
+        now_secs: u64,
+    ) -> Result<Option<OidcLoginTransaction>, crate::AuthError> {
+        if state.is_empty() || state.len() > 512 {
+            return Ok(None);
+        }
+        let transaction = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(state);
+        Ok(transaction.filter(|entry| entry.expires_at > now_secs))
+    }
+
+    async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, crate::AuthError> {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = entries.len();
+        entries.retain(|_, entry| entry.expires_at > now_secs);
+        Ok(before.saturating_sub(entries.len()))
+    }
+}
+
 /// Verified OIDC login result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OidcIdentity {
@@ -213,6 +435,15 @@ pub enum OidcError {
     NonceMismatch,
     /// ID Token `at_hash` did not match the access token.
     AtHashMismatch,
+    /// Callback query parameters were malformed or incomplete.
+    Callback(String),
+    /// No stored login transaction matched the callback state (or it was
+    /// already consumed/expired).
+    TransactionNotFound,
+    /// The provider redirected back with an OAuth/OIDC `error` parameter.
+    ProviderError(String),
+    /// The transaction store backend failed.
+    StateStore(String),
 }
 
 impl fmt::Display for OidcError {
@@ -239,6 +470,12 @@ impl fmt::Display for OidcError {
             Self::IdToken(message) => write!(f, "invalid OIDC ID token: {message}"),
             Self::NonceMismatch => f.write_str("OIDC ID token nonce does not match"),
             Self::AtHashMismatch => f.write_str("OIDC at_hash does not match the access token"),
+            Self::Callback(message) => write!(f, "invalid OIDC callback: {message}"),
+            Self::TransactionNotFound => {
+                f.write_str("OIDC login transaction was not found, expired, or already used")
+            }
+            Self::ProviderError(error) => write!(f, "OIDC provider returned error: {error}"),
+            Self::StateStore(message) => write!(f, "OIDC transaction store error: {message}"),
         }
     }
 }
@@ -801,6 +1038,61 @@ impl OidcClient {
             expires_in: token_response.expires_in,
         })
     }
+
+    /// Completes a callback from the provider redirect using `store` to look
+    /// up and atomically consume the login transaction.
+    ///
+    /// Success and provider-error callbacks both consume the stored
+    /// transaction (by `state` when present), so a callback URL cannot be
+    /// replayed. Token exchange happens only after the transaction is consumed;
+    /// failed verification still leaves the transaction unusable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OidcError::ProviderError`] for `error=` callbacks,
+    /// [`OidcError::TransactionNotFound`] when state has no live transaction,
+    /// [`OidcError::StateStore`] on backend failure, or the same errors as
+    /// [`OidcClient::complete_login`].
+    pub async fn complete_callback(
+        &self,
+        query: &str,
+        store: &dyn OidcTransactionStore,
+    ) -> Result<OidcIdentity, OidcError> {
+        self.complete_callback_at(SystemTime::now(), query, store)
+            .await
+    }
+
+    /// Completes a callback at an explicit time for transaction expiry and
+    /// issued-at checks.
+    ///
+    /// # Errors
+    ///
+    /// See [`OidcClient::complete_callback`].
+    pub async fn complete_callback_at(
+        &self,
+        now: SystemTime,
+        query: &str,
+        store: &dyn OidcTransactionStore,
+    ) -> Result<OidcIdentity, OidcError> {
+        let now_secs = unix_secs(now);
+        match parse_oidc_callback(query)? {
+            OidcCallback::Success { code, state } => {
+                let transaction = store
+                    .take(&state, now_secs)
+                    .await
+                    .map_err(|error| OidcError::StateStore(error.to_string()))?
+                    .ok_or(OidcError::TransactionNotFound)?;
+                self.complete_login_at(now, &code, &state, &transaction)
+                    .await
+            }
+            OidcCallback::ProviderError { error, state, .. } => {
+                if let Some(state) = state {
+                    let _ = store.take(&state, now_secs).await;
+                }
+                Err(OidcError::ProviderError(error))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -915,6 +1207,45 @@ mod tests {
     use super::*;
     use crate::jwt::test_support::{jwks, key_pair};
 
+    const RSA_TEST_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQC3ejZDJH6vjZMr
+ovBuLHpXFB5itU/gi+Cf62TuYuoFQiz1nGTCswz4wcP+g0m4fcriqJhef8cO5rUE
+TmdQ4PjePSA/R8U3mDhb/ZyFfkc4ORrBVoAepnbC+sWfSjrVq/nDYOIg/sjIuxj0
+fbxrL3AVwp14MwTm78lE7W/HS2qbLZsDCFCCIFGSIPmhMHUNFznxjc+EC015MlTK
+pX3NiHl4E1xxfjhxUoPd71A9sd1Ti8CLdlZwxw5E+RwAkRtNKegjtQaeABivlOeu
+PiTu1i0SGd7AaP458fEG+krMnreaBzx+dyRdzmfDe6BXt++JIgr9aHlCLaJG49jd
+ZfdM9ZJjAgMBAAECggEABO+j6hQ6syXPocrnjrhh5aL67Saec819SUb7F02ZX+Eg
+v2COmx98VZF+qczO/O0VcRnnfTfsiQuFnOfCgqmqyFtEEEINL/O1SZjZYXFz++nP
+qr7DAeuEkCQHkQymekZIK1W97WJ2hz/16elko3EBRqtzIIPclQsV2/gBm9fYbYX+
+zwVKofUnSG/h19xaHFoPMtdx0LwB3Su08OUR9iNk1j6hDJUx0CjEhQHTkMOpnGEV
+MlsF3i4gKs2egqBk53GzS4Qsc3LVpiczyIUDdSjUSyWS68lUbTaLZqKlKrzE+0rw
+rnPbVOi9vzBL3waoKjuJ3yxkpA1n2N5d4QEfhmmqsQKBgQD3ubDUCDsHreV9As9b
+P33LCTYtoVveUv8KN67siVMoJ7dEZehTaHQtu/0CbqoqSmpjd2vWLNT6BIUMR+/Q
+ubBdQHnn9FkQGUxIZXmfIr2/ufr7POUEuBZWzYCczKMH5tkEnVc7OH/lqcIkCe4I
+zyHdH6bcqm4oqg4kyy8VB/DflQKBgQC9myJlJYGLyWOFHmnGcRsjG/rcZNj0w+c7
+95pDzjzEhuf/rxTcv6Wx2IKrWme5ANtw6AkkHrGP3WDUUkgAjMp+407e/2FDbzTN
+Sg/8atscFG/7FjWUafzd4VB5EpPPDZYZT4T024lx+ScuqRogAwPF7XC+gPdee8g8
+pWE+2NyMFwKBgQCkFjmMmM8Q7Ry/S2cyF8IpBLcATotdnjgU+oFBaEzOolAAXEgh
+R2T9DjIutEK+tH/31ph1S0jfOrMuSVAOP5EUk6qr++wqf7dJlP2UbRymrHgUhmdk
+UtNpN8HjGqE6kKxbJCUtsuT0qRdRa8phx2G06ExMig9hnBK2SGetVI82aQKBgQCy
+IoIaDTa8oiSB+KTf73vTbIIvdf/vVe51hJbGhYjKCwUETvWGv/doM0XwvysbwRZp
+6VZNPRkNVKuYTwWenqfQtrZvA/fZZy1wgdirCal5pCng+Gi2Wy1bOEhmt3Fu4hDX
+DsKXWXq0PaT2TaFh2fM9jWqTUI8Xkav6blYCubPbWQKBgQD0FA9TSJDY3nHSi5jL
+XlrPc/Ho3tS9DzTKtei7WaohL8+/YUB314FOUWKMzj00VZ0HQFERok94g9qshp6z
+rUo4GBfmrR+1Z1KGrFNCWHmUXmtoIR++ld5tZ/6sQKSJxDDDxFI0rKRScAmHvwZs
+AkN+FfkotwsbQF97/2/DOo020A==
+-----END PRIVATE KEY-----"#;
+
+    const EC_TEST_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgJ8laIWuMbizkvhuw
+BsnsQfcHt3g2IoQhvwvs0ESgJ4ChRANCAAQRtefsLyJNqkYrAeMSoUZKGphkOGhM
+IP+VO50zYiZN4GRKfRoHIujVlEwSwmW8JXPBI2DBG0PTb8Lpxe01W3Ny
+-----END PRIVATE KEY-----"#;
+
+    const RSA_TEST_JWK: &str = r#"{"kty":"RSA","kid":"rsa-test-1","alg":"RS256","use":"sig","n":"t3o2QyR-r42TK6Lwbix6VxQeYrVP4Ivgn-tk7mLqBUIs9ZxkwrMM-MHD_oNJuH3K4qiYXn_HDua1BE5nUOD43j0gP0fFN5g4W_2chX5HODkawVaAHqZ2wvrFn0o61av5w2DiIP7IyLsY9H28ay9wFcKdeDME5u_JRO1vx0tqmy2bAwhQgiBRkiD5oTB1DRc58Y3PhAtNeTJUyqV9zYh5eBNccX44cVKD3e9QPbHdU4vAi3ZWcMcORPkcAJEbTSnoI7UGngAYr5Tnrj4k7tYtEhnewGj-OfHxBvpKzJ63mgc8fnckXc5nw3ugV7fviSIK_Wh5Qi2iRuPY3WX3TPWSYw","e":"AQAB"}"#;
+
+    const EC_TEST_JWK: &str = r#"{"kty":"EC","crv":"P-256","kid":"ec-test-1","alg":"ES256","use":"sig","x":"EbXn7C8iTapGKwHjEqFGShqYZDhoTCD_lTudM2ImTeA","y":"ZEp9Ggci6NWUTBLCZbwlc8EjYMEbQ9NvwunF7TVbc3I"}"#;
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum MockMode {
         Success,
@@ -924,6 +1255,8 @@ mod tests {
         TokenEndpointError,
         BadIdTokenSignature,
         BadVerifierChallenge,
+        FutureIat,
+        ExpiredWithinLeeway,
     }
 
     struct TokenPlan {
@@ -938,6 +1271,9 @@ mod tests {
         port: u16,
         encoding_key: Arc<EncodingKey>,
         jwks: String,
+        algorithm: Algorithm,
+        kid: String,
+        algorithm_name: &'static str,
         plan: Arc<Mutex<TokenPlan>>,
     }
 
@@ -947,7 +1283,7 @@ mod tests {
             "authorization_endpoint": format!("{}/authorize", state.base),
             "token_endpoint": format!("{}/token", state.base),
             "jwks_uri": format!("{}/jwks", state.base),
-            "id_token_signing_alg_values_supported": ["EdDSA"],
+            "id_token_signing_alg_values_supported": [state.algorithm_name],
             "code_challenge_methods_supported": ["S256"],
         }))
     }
@@ -1023,13 +1359,22 @@ mod tests {
                 claims["azp"] = json!("client-123");
                 claims["at_hash"] = json!(at_hash(access_token));
             }
+            MockMode::FutureIat => {
+                claims["iat"] = json!(now + 60);
+                claims["at_hash"] = json!(at_hash(access_token));
+            }
+            MockMode::ExpiredWithinLeeway => {
+                claims["iat"] = json!(now - 60);
+                claims["exp"] = json!(now - 20);
+                claims["at_hash"] = json!(at_hash(access_token));
+            }
             _ => {
                 claims["at_hash"] = json!(at_hash(access_token));
             }
         }
-        let mut header = Header::new(Algorithm::EdDSA);
+        let mut header = Header::new(state.algorithm);
         header.typ = Some("JWT".to_owned());
-        header.kid = Some("test-key-9".to_owned());
+        header.kid = Some(state.kid.clone());
         let mut id_token = encode(&header, &claims, &state.encoding_key).expect("sign ID token");
         if plan.mode == MockMode::BadIdTokenSignature {
             id_token.push('x');
@@ -1058,13 +1403,31 @@ mod tests {
         task: tokio::task::JoinHandle<()>,
     }
 
-    async fn spawn_provider() -> MockProvider {
+    async fn spawn_provider_for(algorithm: Algorithm) -> MockProvider {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind mock provider");
         let port = listener.local_addr().expect("address").port();
         let base = format!("http://127.0.0.1:{port}");
-        let (encoding_key, jwk) = key_pair(9);
+        let (encoding_key, jwks_body, kid, algorithm_name) = match algorithm {
+            Algorithm::EdDSA => {
+                let (key, jwk) = key_pair(9);
+                (key, jwks(&[jwk]), "test-key-9".to_owned(), "EdDSA")
+            }
+            Algorithm::RS256 => (
+                EncodingKey::from_rsa_pem(RSA_TEST_PEM.as_bytes()).expect("RSA test key"),
+                jwks(&[RSA_TEST_JWK.to_owned()]),
+                "rsa-test-1".to_owned(),
+                "RS256",
+            ),
+            Algorithm::ES256 => (
+                EncodingKey::from_ec_pem(EC_TEST_PEM.as_bytes()).expect("EC test key"),
+                jwks(&[EC_TEST_JWK.to_owned()]),
+                "ec-test-1".to_owned(),
+                "ES256",
+            ),
+            other => panic!("unsupported mock algorithm {other:?}"),
+        };
         let plan = Arc::new(Mutex::new(TokenPlan {
             challenge: String::new(),
             nonce: String::new(),
@@ -1074,7 +1437,10 @@ mod tests {
             base: base.clone(),
             port,
             encoding_key: Arc::new(encoding_key),
-            jwks: jwks(&[jwk]),
+            jwks: jwks_body,
+            algorithm,
+            kid,
+            algorithm_name,
             plan,
         };
         let router = Router::new()
@@ -1088,7 +1454,15 @@ mod tests {
         MockProvider { state, task }
     }
 
-    async fn build_client(state: &MockState) -> OidcClient {
+    async fn spawn_provider() -> MockProvider {
+        spawn_provider_for(Algorithm::EdDSA).await
+    }
+
+    async fn build_client_with(
+        state: &MockState,
+        algorithms: Vec<Algorithm>,
+        leeway_secs: u64,
+    ) -> OidcClient {
         let http = SafeHttpClient::new()
             .allow_http(true)
             .allow_private_networks(true)
@@ -1100,12 +1474,17 @@ mod tests {
             .client_id("client-123")
             .client_secret("top-secret")
             .redirect_uri("http://127.0.0.1/callback")
-            .allowed_algorithms([Algorithm::EdDSA])
+            .allowed_algorithms(algorithms)
+            .leeway_secs(leeway_secs)
             .http(http)
             .allow_insecure_http(true)
             .build()
             .await
             .expect("OIDC client builds")
+    }
+
+    async fn build_client(state: &MockState) -> OidcClient {
+        build_client_with(state, vec![Algorithm::EdDSA], DEFAULT_LEEWAY_SECS).await
     }
 
     fn plan_for(provider: &MockProvider, authorization: &OidcAuthorization, mode: MockMode) {
@@ -1317,5 +1696,463 @@ mod tests {
             Err(OidcError::TokenExchangeFailed(400))
         );
         provider.task.abort();
+    }
+
+    #[tokio::test]
+    async fn rsa_and_ec_provider_tokens_verify() {
+        for (algorithm, algorithm_name) in
+            [(Algorithm::RS256, "RS256"), (Algorithm::ES256, "ES256")]
+        {
+            let provider = spawn_provider_for(algorithm).await;
+            let client = build_client_with(&provider.state, vec![algorithm], 30).await;
+            let authorization = client.begin_login().expect("begin login");
+            plan_for(&provider, &authorization, MockMode::Success);
+            let identity = client
+                .complete_login(
+                    "test-code",
+                    &authorization.transaction.state,
+                    &authorization.transaction,
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{algorithm_name} login failed: {error}"));
+            assert_eq!(identity.subject, "user-123");
+            assert_eq!(identity.token_type, "Bearer");
+            provider.task.abort();
+        }
+    }
+
+    async fn attempt_build_against_fixture<F>(
+        discovery_status: StatusCode,
+        discovery_body: F,
+        jwks_status: StatusCode,
+        jwks_body: &str,
+    ) -> Result<OidcClient, OidcError>
+    where
+        F: FnOnce(u16) -> String + Send + 'static,
+    {
+        type BodyFn = Box<dyn FnOnce(u16) -> String + Send>;
+        #[derive(Clone)]
+        struct FixtureState {
+            port: u16,
+            discovery_status: StatusCode,
+            discovery_body: Arc<Mutex<Option<BodyFn>>>,
+            jwks_status: StatusCode,
+            jwks_body: String,
+        }
+        async fn fixture_discovery(State(state): State<FixtureState>) -> (StatusCode, String) {
+            let body = state
+                .discovery_body
+                .lock()
+                .expect("fixture lock")
+                .take()
+                .expect("discovery body called once");
+            (state.discovery_status, body(state.port))
+        }
+        async fn fixture_jwks(State(state): State<FixtureState>) -> (StatusCode, String) {
+            (state.jwks_status, state.jwks_body.clone())
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fixture");
+        let port = listener.local_addr().expect("address").port();
+        let state = FixtureState {
+            port,
+            discovery_status,
+            discovery_body: Arc::new(Mutex::new(Some(Box::new(discovery_body)))),
+            jwks_status,
+            jwks_body: jwks_body.to_owned(),
+        };
+        let router = Router::new()
+            .route("/.well-known/openid-configuration", get(fixture_discovery))
+            .route("/jwks", get(fixture_jwks))
+            .with_state(state);
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let http = SafeHttpClient::new()
+            .allow_http(true)
+            .allow_private_networks(true)
+            .allow_port(port)
+            .allowed_hosts(["127.0.0.1"])
+            .timeout(Duration::from_secs(5));
+        let result = OidcClient::builder()
+            .issuer(format!("http://127.0.0.1:{port}"))
+            .client_id("client-123")
+            .redirect_uri("http://127.0.0.1/callback")
+            .allowed_algorithms([Algorithm::RS256])
+            .http(http)
+            .allow_insecure_http(true)
+            .build()
+            .await;
+        task.abort();
+        result
+    }
+
+    fn discovery_json(base: &str, algorithm: &str, pkce: &str) -> String {
+        json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "jwks_uri": format!("{base}/jwks"),
+            "id_token_signing_alg_values_supported": [algorithm],
+            "code_challenge_methods_supported": [pkce],
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn discovery_and_jwks_error_fixtures_fail_closed() {
+        let jwks_ok = jwks(&[RSA_TEST_JWK.to_owned()]);
+        let result = attempt_build_against_fixture(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            |_| "server error".to_owned(),
+            StatusCode::OK,
+            &jwks_ok,
+        )
+        .await;
+        assert!(matches!(result, Err(OidcError::Discovery(message)) if message.contains("500")));
+
+        let result = attempt_build_against_fixture(
+            StatusCode::OK,
+            |_| "{not json".to_owned(),
+            StatusCode::OK,
+            &jwks_ok,
+        )
+        .await;
+        assert!(matches!(result, Err(OidcError::Discovery(_))));
+
+        let result = attempt_build_against_fixture(
+            StatusCode::OK,
+            |port| discovery_json(&format!("http://127.0.0.1:{}", port + 1), "RS256", "S256"),
+            StatusCode::OK,
+            &jwks_ok,
+        )
+        .await;
+        assert_eq!(
+            result.expect_err("issuer mismatch"),
+            OidcError::IssuerMismatch
+        );
+
+        let result = attempt_build_against_fixture(
+            StatusCode::OK,
+            |port| discovery_json(&format!("http://127.0.0.1:{port}"), "RS256", "plain"),
+            StatusCode::OK,
+            &jwks_ok,
+        )
+        .await;
+        assert_eq!(result.expect_err("pkce"), OidcError::PkceNotSupported);
+
+        let result = attempt_build_against_fixture(
+            StatusCode::OK,
+            |port| discovery_json(&format!("http://127.0.0.1:{port}"), "HS256", "S256"),
+            StatusCode::OK,
+            &jwks_ok,
+        )
+        .await;
+        assert_eq!(
+            result.expect_err("unsupported alg"),
+            OidcError::NoSupportedAlgorithm
+        );
+
+        let result = attempt_build_against_fixture(
+            StatusCode::OK,
+            |port| discovery_json(&format!("http://127.0.0.1:{port}"), "RS256", "S256"),
+            StatusCode::SERVICE_UNAVAILABLE,
+            &jwks_ok,
+        )
+        .await;
+        assert!(matches!(result, Err(OidcError::Jwks(message)) if message.contains("503")));
+
+        let result = attempt_build_against_fixture(
+            StatusCode::OK,
+            |port| discovery_json(&format!("http://127.0.0.1:{port}"), "RS256", "S256"),
+            StatusCode::OK,
+            "not-a-jwks",
+        )
+        .await;
+        assert!(matches!(result, Err(OidcError::Jwks(_))));
+    }
+
+    #[tokio::test]
+    async fn clock_skew_leeway_is_enforced_for_iat_and_exp() {
+        let provider = spawn_provider().await;
+
+        // iat 60 seconds in the future: accepted with 120s leeway, rejected with 30s.
+        let lenient = build_client_with(&provider.state, vec![Algorithm::EdDSA], 120).await;
+        let authorization = lenient.begin_login().expect("begin login");
+        plan_for(&provider, &authorization, MockMode::FutureIat);
+        let identity = lenient
+            .complete_login(
+                "test-code",
+                &authorization.transaction.state,
+                &authorization.transaction,
+            )
+            .await
+            .expect("future iat within leeway");
+        assert_eq!(identity.subject, "user-123");
+        let strict = build_client_with(&provider.state, vec![Algorithm::EdDSA], 30).await;
+        let authorization = strict.begin_login().expect("begin login");
+        plan_for(&provider, &authorization, MockMode::FutureIat);
+        assert!(matches!(
+            strict
+                .complete_login(
+                    "test-code",
+                    &authorization.transaction.state,
+                    &authorization.transaction
+                )
+                .await,
+            Err(OidcError::IdToken(_))
+        ));
+
+        // exp 20 seconds in the past: accepted with 120s leeway, rejected with 5s.
+        let authorization = lenient.begin_login().expect("begin login");
+        plan_for(&provider, &authorization, MockMode::ExpiredWithinLeeway);
+        lenient
+            .complete_login(
+                "test-code",
+                &authorization.transaction.state,
+                &authorization.transaction,
+            )
+            .await
+            .expect("expired within leeway");
+        let strict = build_client_with(&provider.state, vec![Algorithm::EdDSA], 5).await;
+        let authorization = strict.begin_login().expect("begin login");
+        plan_for(&provider, &authorization, MockMode::ExpiredWithinLeeway);
+        assert!(matches!(
+            strict
+                .complete_login(
+                    "test-code",
+                    &authorization.transaction.state,
+                    &authorization.transaction
+                )
+                .await,
+            Err(OidcError::IdToken(_))
+        ));
+        provider.task.abort();
+    }
+
+    #[test]
+    fn callback_query_parser_handles_success_errors_and_duplicates() {
+        let success = parse_oidc_callback("?code=abc%2Fdef&state=xyz&scope=openid").expect("parse");
+        assert_eq!(
+            success,
+            OidcCallback::Success {
+                code: "abc/def".to_owned(),
+                state: "xyz".to_owned()
+            }
+        );
+        let provider_error =
+            parse_oidc_callback("error=access_denied&error_description=user+cancelled&state=s1")
+                .expect("error parse");
+        assert_eq!(
+            provider_error,
+            OidcCallback::ProviderError {
+                error: "access_denied".to_owned(),
+                description: Some("user cancelled".to_owned()),
+                state: Some("s1".to_owned()),
+            }
+        );
+        assert!(matches!(
+            parse_oidc_callback("error=access_denied"),
+            Ok(OidcCallback::ProviderError { state: None, .. })
+        ));
+        assert!(matches!(
+            parse_oidc_callback("code=a&code=b&state=s"),
+            Err(OidcError::Callback(_))
+        ));
+        assert!(matches!(
+            parse_oidc_callback("code=a&error=x&state=s"),
+            Err(OidcError::Callback(_))
+        ));
+        assert!(matches!(
+            parse_oidc_callback("code=a"),
+            Err(OidcError::Callback(_))
+        ));
+        assert!(matches!(
+            parse_oidc_callback("code=&state=s"),
+            Err(OidcError::Callback(_))
+        ));
+        assert!(matches!(
+            parse_oidc_callback("state=s"),
+            Err(OidcError::Callback(_))
+        ));
+        assert!(matches!(
+            parse_oidc_callback("error=&state=s"),
+            Err(OidcError::Callback(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn callback_helper_consumes_transactions_once_for_success_and_errors() {
+        let provider = spawn_provider().await;
+        let client = build_client(&provider.state).await;
+        let store = MemoryOidcTransactionStore::new();
+        let now = SystemTime::now();
+        let now_secs = unix_secs(now);
+
+        let authorization = client.begin_login().expect("begin login");
+        store
+            .insert(
+                &authorization.transaction.state,
+                authorization.transaction.clone(),
+                now_secs,
+            )
+            .await
+            .expect("store transaction");
+        assert_eq!(store.len(), 1);
+        plan_for(&provider, &authorization, MockMode::Success);
+        let query = format!("code=test-code&state={}", authorization.transaction.state);
+        let identity = client
+            .complete_callback(&query, &store)
+            .await
+            .expect("callback completes");
+        assert_eq!(identity.subject, "user-123");
+        assert!(store.is_empty(), "transaction consumed");
+        assert_eq!(
+            client.complete_callback(&query, &store).await,
+            Err(OidcError::TransactionNotFound)
+        );
+
+        // Provider error callbacks also consume the matching transaction.
+        let authorization = client.begin_login().expect("second login");
+        store
+            .insert(
+                &authorization.transaction.state,
+                authorization.transaction.clone(),
+                now_secs,
+            )
+            .await
+            .expect("store transaction");
+        let query = format!(
+            "error=access_denied&error_description=cancelled&state={}",
+            authorization.transaction.state
+        );
+        assert_eq!(
+            client.complete_callback(&query, &store).await,
+            Err(OidcError::ProviderError("access_denied".to_owned()))
+        );
+        assert!(store.is_empty());
+        // Replaying the error callback cannot consume anything else and still
+        // reports the provider error without leaking transaction details.
+        assert_eq!(
+            client.complete_callback(&query, &store).await,
+            Err(OidcError::ProviderError("access_denied".to_owned()))
+        );
+
+        // Mismatched/unknown state gives TransactionNotFound.
+        let authorization = client.begin_login().expect("third login");
+        store
+            .insert(
+                &authorization.transaction.state,
+                authorization.transaction.clone(),
+                now_secs,
+            )
+            .await
+            .expect("store");
+        assert_eq!(
+            client
+                .complete_callback("code=test-code&state=wrong-state", &store)
+                .await,
+            Err(OidcError::TransactionNotFound)
+        );
+        // The untouched transaction remains live until used or expired.
+        assert_eq!(store.len(), 1);
+        let stale = client
+            .begin_login_at(now - Duration::from_secs(3600))
+            .expect("stale login");
+        let stale_store = MemoryOidcTransactionStore::new();
+        stale_store
+            .insert(
+                &stale.transaction.state,
+                stale.transaction.clone(),
+                now_secs,
+            )
+            .await
+            .expect("store stale");
+        assert_eq!(
+            client
+                .complete_callback(
+                    &format!("code=test-code&state={}", stale.transaction.state),
+                    &stale_store
+                )
+                .await,
+            Err(OidcError::TransactionNotFound)
+        );
+        assert!(stale_store.is_empty(), "expired transaction removed");
+
+        // Capacity and duplicate-state guards on the memory store.
+        let small = MemoryOidcTransactionStore::with_max_entries(1);
+        let first = client.begin_login().expect("begin");
+        small
+            .insert(
+                &first.transaction.state,
+                first.transaction.clone(),
+                now_secs,
+            )
+            .await
+            .expect("first");
+        assert!(
+            small
+                .insert(
+                    &first.transaction.state,
+                    first.transaction.clone(),
+                    now_secs
+                )
+                .await
+                .is_err()
+        );
+        let second = client.begin_login().expect("begin");
+        assert!(
+            small
+                .insert(
+                    &second.transaction.state,
+                    second.transaction.clone(),
+                    now_secs
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            small
+                .purge_expired_at(now_secs + 3600)
+                .await
+                .expect("purge"),
+            1
+        );
+        assert!(small.is_empty());
+        provider.task.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires SEFIR_OIDC_ISSUER, SEFIR_OIDC_CLIENT_ID, and SEFIR_OIDC_REDIRECT_URI for a live provider"]
+    async fn live_provider_discovery_and_authorization_url_smoke() {
+        let issuer = std::env::var("SEFIR_OIDC_ISSUER").expect("SEFIR_OIDC_ISSUER");
+        let client_id = std::env::var("SEFIR_OIDC_CLIENT_ID").expect("SEFIR_OIDC_CLIENT_ID");
+        let redirect_uri =
+            std::env::var("SEFIR_OIDC_REDIRECT_URI").expect("SEFIR_OIDC_REDIRECT_URI");
+        let client = OidcClient::builder()
+            .issuer(issuer)
+            .client_id(client_id)
+            .redirect_uri(redirect_uri)
+            .build()
+            .await
+            .expect("live provider discovery and JWKS");
+        let authorization = client.begin_login().expect("begin live login");
+        let params: HashMap<String, String> = authorization
+            .authorization_url
+            .query_pairs()
+            .into_owned()
+            .collect();
+        assert_eq!(
+            params.get("response_type").map(String::as_str),
+            Some("code")
+        );
+        assert_eq!(
+            params.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
+        assert!(params.get("state").is_some_and(|value| !value.is_empty()));
+        assert!(params.get("nonce").is_some_and(|value| !value.is_empty()));
+        client.refresh_jwks().await.expect("live JWKS refresh");
     }
 }

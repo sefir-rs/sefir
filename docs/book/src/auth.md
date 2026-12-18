@@ -36,8 +36,15 @@ Included primitives:
 - MFA helpers: TOTP (RFC 6238, replay-step tracking), recovery codes,
   single-use MFA challenges, and `TotpSecretCipher` (XChaCha20-Poly1305 with
   subject-bound AAD) for encrypting TOTP secrets at rest.
-- Optional OIDC Authorization Code + PKCE client (`oidc` feature).
-- Per-account login throttling (`LoginLimiter`).
+- Optional OIDC Authorization Code + PKCE client (`oidc` feature) with callback
+  query parsing, single-use `OidcTransactionStore` helpers, and RSA/EC/EdDSA
+  fixture coverage; provider refresh/back-channel logout are application-owned.
+- Per-account login throttling (`LoginLimiter`; shared `RedisLoginLimiter`
+  and `PostgresLoginLimiter`).
+- Shared single-use MFA challenges (`MfaChallengeService` with
+  `RedisMfaChallengeStore`/`PostgresMfaChallengeStore`), recent-auth windows
+  (`RedisRecentAuth`/`PostgresRecentAuth`), and Redis/PostgreSQL session,
+  refresh-token, and API-key stores for multi-instance deployments.
 
 See `examples/secure-api` for a complete password → MFA → session flow with
 an embedded admin panel at `/admin`.

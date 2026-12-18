@@ -28,18 +28,24 @@ docs = ["openapi"]
 client = ["sefir-security/client"]
 # Authentication primitives and extractors (`AuthUser`, sessions, JWT, API keys).
 auth = ["dep:sefir-auth"]
+# HTTP batched audit forwarding using the SSRF-safe client.
+audit-forward = ["auth", "sefir-auth/audit-forward", "client"]
 # OpenID Connect Authorization Code + PKCE client (enables `auth` and SafeHttpClient).
 oidc = ["auth", "sefir-auth/oidc"]
 # Read-only Model Context Protocol endpoint (`/mcp`) for AI coding assistants.
 mcp = ["openapi"]
 # Prometheus metrics and liveness/readiness endpoints.
 observe = ["dep:sefir-observe"]
+# OpenTelemetry OTLP/HTTP JSON metrics, tracing export, and trace propagation (implies observe).
+otel = ["observe", "sefir-observe/otel"]
 # Database connections, sessions, transactions, pagination, idempotency, and ETag helpers (SeaORM/PostgreSQL).
 data = ["dep:sefir-data"]
 # Redis-backed shared rate limiting (implies the security middleware feature).
 redis = ["sefir-security/redis"]
 # Redis-backed session, refresh-token, and API-key stores (implies auth).
 redis-auth = ["auth", "sefir-auth/redis-store"]
+# Redis-backed shared idempotency store (implies data and Redis).
+redis-data = ["data", "sefir-data/redis"]
 # PostgreSQL/SeaORM-backed session, refresh-token, and API-key stores (auth).
 postgres-auth = ["auth", "sefir-auth/sea-orm-store"]
 

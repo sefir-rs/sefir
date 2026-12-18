@@ -166,6 +166,104 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
     build + Rust code-block tests, `cargo-machete`, duplicate dependency
     report, and generated production-template compile check; guide snippets are
     tested.
+- Release/evidence automation (ADR-0029): `scripts/generate-sbom.py`
+  (CycloneDX 1.5 from cargo metadata), `scripts/release-dry-run.sh`, manual/tag
+  `release.yml` with SBOM artifact/attestation and fail-closed crates.io
+  trusted-publishing gate, weekly/manual ZAP baseline workflow against
+  `examples/secure-api`, weekly/manual scoped mutation workflow with
+  `mutants.toml`, load/soak script + methodology, ignored secure-api soak
+  smoke, and compiled mdBook security cookbook/migration chapters.
+- Audit forwarding, MFA factors, key-ring files, and admin user backend
+  (ADR-0030): bounded `BatchedAuditSink`/`AuditBatchConfig`/`AuditBatchWorker`
+  with retry/overflow fallback and `AuditBatchReport`; optional
+  `audit-forward` feature `HttpAuditForwarder` over `SafeHttpClient`.
+  `MfaFactorRecord`/`MfaFactorStore` with `MemoryMfaFactorStore`,
+  `PostgresMfaFactorStore` (`sefir_mfa_factors`), `MfaFactorService` and
+  `TotpSecretProtector` (legacy + versioned ciphers) wired into
+  `examples/secure-api`; `FileSecretKeyProvider` for mounted JSON key rings
+  with atomic reload. Secure-api admin user CRUD (`POST`/`PATCH`/`DELETE
+  /admin/users`) with recent-admin checks, role/self/last-admin guards,
+  session/MFA cleanup, `user_created`/`user_updated`/`user_deleted` audit
+  actions, and bounded list pagination; admin SPA Users page gains
+  create/edit/delete dialogs with reauth confirm flow, and the panel now has
+  English/Turkish localization (`I18nProvider`, `LocaleToggle`, locale-aware
+  date/relative formatting, translated pages/dialogs/errors) with a committed
+  rebuilt bundle. `SpoolingAuditForwarder` adds durable `0600` batch spooling
+  with bounded capacity and ordered replay for collector outages.
+- OpenTelemetry and preflight hardening (ADR-0028): optional `otel` feature
+  adds `OtelConfig`/`OtelExporter` OTLP/HTTP JSON export for `/v1/metrics` and
+  `/v1/traces`, `Metrics::otlp_json`, W3C `TraceContext`/`otel_trace_middleware`
+  propagation and bounded `OtelTraceBuffer`; custom metric cardinality capped at
+  10,000 series with label truncation and `sefir_metrics_custom_series_dropped_total`.
+  `DebugSettings`, `ObserveConfig::production_issues`, and
+  `App::production_issues` flag debug switches, exposed readiness details, and
+  non-HTTPS OTLP endpoints; `redact_config_json` recursively redacts sensitive
+  config keys.
+- Disk-spooled uploads and decompression policy (ADR-0027): `SpooledMultipart`
+  extractor with configurable `SpooledMultipartConfig` directory/limits,
+  chunked temp-file streaming (`0600` on Unix), `SpooledFile` drop cleanup and
+  `persist`, `read_prefix`, `safe_file_name`; `FileKind` magic detection,
+  `detect_file_kind`, `sanitize_file_name`, and `validate_upload_content`
+  helpers (422 unsupported content/MIME mismatch); `SpooledMultipart` route
+  metadata in OpenAPI; non-identity `Content-Encoding` now rejected globally
+  with `415 unsupported_content_encoding`; multipart fuzz target and upload
+  integration tests.
+- OIDC callback helpers and fixture matrix (ADR-0026): `parse_oidc_callback`
+  (`OidcCallback::Success`/`ProviderError`), async `OidcTransactionStore` and
+  bounded `MemoryOidcTransactionStore`, and single-use
+  `OidcClient::complete_callback[_at]` consuming transactions before token
+  exchange or on provider errors; RSA/EC provider fixture tests, discovery/JWKS
+  error matrix, clock-skew leeway tests, callback/replay/expiry/capacity tests,
+  and env-gated ignored live-provider smoke test. Provider refresh tokens and
+  back-channel logout are explicitly out of scope in 0.x.
+- Key provider and rotation support (ADR-0025): `SecretKeyProvider`,
+  `VersionedKey`, and `InMemoryKeyProvider` (redacted versioned key ring);
+  `VersionedTotpCipher` (`totp-secret` purpose) with `v2:<version>:<payload>`
+  AAD bound to version+subject, legacy `v1:` read compatibility via key version
+  1, `key_version`, and `reencrypt` returning `ReencryptedTotpSecret` for
+  migration; `FileAuditSink::rotate_key` verifies the old chain, re-signs every
+  record under a new HMAC key through a 0600 temp file + fsync + atomic rename,
+  and leaves the original untouched on error. ADR-0025 documents KMS provider
+  expectations and batched/remote audit forwarding design.
+- Shared MFA challenges, recent-auth, and login-throttle state (ADR-0024):
+  async `MfaChallengeStore`/`MfaChallengeService` with 100k-bounded
+  `MemoryMfaChallengeStore`, atomic `RedisMfaChallengeStore` (sorted-set expiry
+  index, Lua capacity/duplicate checks, GET/DEL), and
+  `PostgresMfaChallengeStore` (`sefir_mfa_challenges`, advisory-lock capacity,
+  `DELETE ... RETURNING`). `PostgresRecentAuth` and `PostgresLoginLimiter`
+  (hashed keys, DB clock, per-account advisory lock, reset/clear/purge) join
+  the Redis implementations. `ensure_auth_schema` now serializes concurrent
+  startup with a transaction advisory lock and includes the new tables.
+  `examples/secure-api` uses async trait stores and gains
+  `app_with_redis`/`REDIS_URL` (sessions, refresh, API keys, throttle, MFA
+  challenges, recent-auth shared in Redis); `examples/production` and the
+  `production` template wire Redis-or-PostgreSQL login throttle/recent-auth,
+  enforce `429 login_throttled`, clear recent-auth on logout, and purge the new
+  Postgres tables. Live Redis/PostgreSQL and cross-instance secure-api tests
+  were added.
+- MCP authorization and HTTP-boundary hardening (ADR-0023):
+  `McpAuthorizer::authorize` now receives `&McpOperation` (method, tool,
+  resource, prompt, hidden/notification flags); new `McpRbacAuthorizer` built on
+  `AuthService::authenticate_headers` supports API keys/JWTs/sessions with CSRF,
+  requires `mcp:access` plus explicit per-tool/resource/prompt
+  `Rbac`/scope permissions (overridable, with a configurable base and
+  `mcp:routes:hidden`), and emits `mcp_access_allowed`/`mcp_access_denied` audit
+  events. Hidden route metadata is denied by default
+  (`McpConfig::allow_hidden_routes(false)`): `include_hidden`, hidden
+  `get_route`, and `sefir://routes` only expose hidden routes when explicitly
+  enabled. Oversized MCP bodies return `413 payload_too_large` Problem Details,
+  deep JSON is parser-bounded, `/mcp` rate limiting is tested, a Streamable
+  HTTP handshake conformance test was added, plus `mcp_json` fuzz target and
+  `docs/mcp-client-compatibility.md`.
+- Shared idempotency stores (ADR-0022): `PostgresIdempotencyStore` in
+  `sefir-data` with conditional-upsert reservations, guarded completion,
+  in-flight-only release, expiry TTL refresh, `purge_expired[_at]`, embedded
+  schema (`IDEMPOTENCY_SCHEMA_SQL`/`ensure_idempotency_schema`) and migration
+  `migrations-postgres/0002_idempotency.sql`; `RedisIdempotencyStore` behind
+  `sefir-data` feature `redis` (facade `redis-data`) using single-key Lua
+  scripts, SHA-256 key addressing, millisecond TTL refresh, and response-size
+  limits. Both stores encode responses as bounded base64 JSON and have live
+  Redis/PostgreSQL integration tests wired into CI's service job.
 - SeaORM adoption (ADR-0020): `sefir-data::Database` now wraps SeaORM
   `DatabaseConnection` (`connection()`, `Deref`, `ping`, `begin`, `close`),
   migrations run in SeaORM transactions with checksum tracking, `Tx` wraps

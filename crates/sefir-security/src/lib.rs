@@ -571,6 +571,22 @@ async fn enforce(
         );
     }
 
+    let mut encodings = request.headers().get_all(header::CONTENT_ENCODING).iter();
+    if let Some(first) = encodings.next() {
+        let identity_only = encodings.next().is_none()
+            && first.to_str().is_ok_and(|value| {
+                let value = value.trim();
+                value.is_empty() || value.eq_ignore_ascii_case("identity")
+            });
+        if !identity_only {
+            return problem(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_content_encoding",
+                "Compressed request bodies are not supported; use Content-Encoding: identity.",
+            );
+        }
+    }
+
     if !security.allowed_hosts.is_empty() && !host_is_allowed(&security.allowed_hosts, &request) {
         return problem(
             StatusCode::BAD_REQUEST,
@@ -1337,6 +1353,50 @@ mod tests {
 
         gate.release.notify_one();
         let (status, _, _) = first.await.expect("first request task");
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn compressed_request_bodies_are_rejected_with_415() {
+        async fn echo(body: String) -> String {
+            body
+        }
+        let router = Router::new()
+            .route("/echo", axum::routing::post(echo))
+            .layer(axum::middleware::from_fn_with_state(
+                Security::new(),
+                middleware,
+            ));
+        let gzip = Request::builder()
+            .method(Method::POST)
+            .uri("/echo")
+            .header(header::HOST, "api.example.com")
+            .header(header::CONTENT_ENCODING, "gzip")
+            .body(Body::from("not really gzip"))
+            .expect("request");
+        let (status, _, body) = send(&router, gzip).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(body["code"], "unsupported_content_encoding");
+
+        let multiple = Request::builder()
+            .method(Method::POST)
+            .uri("/echo")
+            .header(header::HOST, "api.example.com")
+            .header(header::CONTENT_ENCODING, "identity")
+            .header(header::CONTENT_ENCODING, "gzip")
+            .body(Body::from("x"))
+            .expect("request");
+        let (status, _, _) = send(&router, multiple).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        let identity = Request::builder()
+            .method(Method::POST)
+            .uri("/echo")
+            .header(header::HOST, "api.example.com")
+            .header(header::CONTENT_ENCODING, "identity")
+            .body(Body::from("plain"))
+            .expect("request");
+        let (status, _, _) = send(&router, identity).await;
         assert_eq!(status, StatusCode::OK);
     }
 }

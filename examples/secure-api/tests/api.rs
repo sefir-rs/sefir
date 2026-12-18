@@ -1308,3 +1308,226 @@ async fn logout_requires_csrf_and_invalidates_the_session_cookie() {
         .await;
     assert_problem(&after_logout, 401, "unauthorized");
 }
+
+#[tokio::test]
+async fn redis_shared_stores_work_across_app_instances() {
+    let Some(url) = std::env::var("REDIS_URL")
+        .ok()
+        .filter(|value| !value.is_empty())
+    else {
+        eprintln!("skipping Redis shared-store test: REDIS_URL is not set");
+        return;
+    };
+    let first = TestClient::new(
+        sefir_example_secure_api::app_with_redis(&url)
+            .await
+            .expect("first Redis-backed app"),
+    );
+    let second = TestClient::new(
+        sefir_example_secure_api::app_with_redis(&url)
+            .await
+            .expect("second Redis-backed app"),
+    );
+
+    // Shared per-account throttle: failures recorded through instance 1 lock
+    // the same account on instance 2.
+    let username = format!("nobody-{}", uuid::Uuid::new_v4());
+    for _ in 0..5 {
+        let failed = first
+            .post("/auth/login")
+            .header("host", HOST)
+            .json(&json!({ "username": username, "password": "wrong-password" }))
+            .send()
+            .await;
+        assert_problem(&failed, 401, "unauthorized");
+    }
+    let throttled = second
+        .post("/auth/login")
+        .header("host", HOST)
+        .json(&json!({ "username": username, "password": "wrong-password" }))
+        .send()
+        .await;
+    assert_problem(&throttled, 429, "login_throttled");
+
+    // Shared sessions and recent-auth windows across independent app routers.
+    let admin = login(&first, "admin", "admin-demo-password").await;
+    let me = second
+        .get("/me")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(me.status(), 200, "shared session failed: {}", me.text());
+    assert_eq!(me.json::<Value>()["subject"], "user-admin");
+
+    let reauth = first
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .json(&json!({ "password": "admin-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(reauth.status(), 200, "reauth failed: {}", reauth.text());
+
+    let sensitive = second
+        .delete("/admin/api-keys/does-not-exist")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .send()
+        .await;
+    assert_problem(&sensitive, 404, "not_found");
+}
+
+#[tokio::test]
+#[ignore = "longer local soak smoke; run manually with --ignored"]
+async fn soak_many_requests_stay_consistent() {
+    let client = client();
+    for _ in 0..1_000 {
+        let response = client
+            .get("/openapi.json")
+            .header("host", HOST)
+            .send()
+            .await;
+        assert_eq!(response.status(), 200);
+        let response = client.get("/docs").header("host", HOST).send().await;
+        assert_eq!(response.status(), 200);
+    }
+    let login = login(&client, "alice", "alice-demo-password").await;
+    let me = client
+        .get("/me")
+        .header("host", HOST)
+        .header("cookie", &login.cookie)
+        .send()
+        .await;
+    assert_eq!(me.status(), 200);
+}
+
+#[tokio::test]
+async fn admin_user_crud_and_pagination_require_recent_admin() {
+    let client = client();
+    let admin = login(&client, "admin", "admin-demo-password").await;
+    let username = format!("ops-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+
+    // Sensitive admin mutations require recent re-authentication.
+    let without_reauth = client
+        .post("/admin/users")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .json(&json!({
+            "username": username,
+            "password": "temporary-password",
+            "roles": ["member"]
+        }))
+        .send()
+        .await;
+    assert_problem(&without_reauth, 403, "reauthentication_required");
+
+    let reauth = client
+        .post("/auth/reauthenticate")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .json(&json!({ "password": "admin-demo-password" }))
+        .send()
+        .await;
+    assert_eq!(reauth.status(), 200, "{}", reauth.text());
+
+    let created = client
+        .post("/admin/users")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .json(&json!({
+            "username": username,
+            "password": "temporary-password",
+            "roles": ["member", "viewer"]
+        }))
+        .send()
+        .await;
+    assert_eq!(created.status(), 201, "{}", created.text());
+    let created_body = created.json::<Value>();
+    assert_eq!(created_body["username"], username);
+    assert_eq!(created_body["roles"], json!(["member", "viewer"]));
+    assert_eq!(created_body["mfaEnrolled"], false);
+
+    let duplicate = client
+        .post("/admin/users")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .json(&json!({
+            "username": username,
+            "password": "temporary-password",
+            "roles": ["member"]
+        }))
+        .send()
+        .await;
+    assert_problem(&duplicate, 409, "user_exists");
+
+    // Pagination parameters slice the sorted user list.
+    let page = client
+        .get("/admin/users?limit=1&offset=1")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    assert_eq!(page.status(), 200, "{}", page.text());
+    assert_eq!(page.json::<Vec<Value>>().len(), 1);
+
+    let updated = client
+        .patch(&format!("/admin/users/{username}"))
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .json(&json!({ "roles": ["admin"], "password": "new-password-123" }))
+        .send()
+        .await;
+    assert_eq!(updated.status(), 200, "{}", updated.text());
+    assert_eq!(updated.json::<Value>()["roles"], json!(["admin"]));
+
+    // Self-demotion and self-deletion are refused.
+    let self_demote = client
+        .patch("/admin/users/admin")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .json(&json!({ "roles": ["member"] }))
+        .send()
+        .await;
+    assert_problem(&self_demote, 422, "unprocessable_entity");
+    let self_delete = client
+        .delete("/admin/users/admin")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .send()
+        .await;
+    assert_problem(&self_delete, 422, "unprocessable_entity");
+
+    let deleted = client
+        .delete(&format!("/admin/users/{username}"))
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .send()
+        .await;
+    assert_eq!(deleted.status(), 200, "{}", deleted.text());
+    assert_eq!(deleted.json::<Value>()["ok"], true);
+
+    // Audit trail records the admin user lifecycle.
+    let audit = client
+        .get("/admin/audit?action=user_created&limit=10")
+        .header("host", HOST)
+        .header("cookie", &admin.cookie)
+        .send()
+        .await;
+    let events = audit.json::<Vec<Value>>();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["target"] == username.as_str())
+    );
+}

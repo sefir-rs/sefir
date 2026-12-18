@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use axum::http::header::{HeaderValue, SET_COOKIE};
 use axum::response::{IntoResponse, Response};
 use sefir::prelude::*;
@@ -14,6 +15,8 @@ use serde::{Deserialize, Serialize};
 fn statement(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
+
+const REAUTH_TTL: Duration = Duration::from_secs(300);
 
 /// Environment-driven application configuration.
 #[derive(Debug, Clone)]
@@ -183,6 +186,23 @@ pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>
         .with_sessions(sessions.clone())
         .with_audit_sink(audit);
 
+    let throttle: Arc<dyn LoginThrottle> = match config.redis_url.as_deref() {
+        Some(redis_url) => {
+            Arc::new(RedisLoginLimiter::connect(redis_url, LoginLimiterConfig::default()).await?)
+        }
+        None => Arc::new(PostgresLoginLimiter::new(
+            db.clone(),
+            LoginLimiterConfig::default(),
+        )?),
+    };
+    let recent_auth: Arc<dyn RecentAuthStore> = match config.redis_url.as_deref() {
+        Some(redis_url) => Arc::new(RedisRecentAuth::connect(redis_url, REAUTH_TTL).await?),
+        None => Arc::new(PostgresRecentAuth::new(db.clone(), REAUTH_TTL)?),
+    };
+    let cleanup_recent = PostgresRecentAuth::new(db.clone(), REAUTH_TTL)?;
+    let cleanup_throttle = PostgresLoginLimiter::new(db.clone(), LoginLimiterConfig::default())?;
+    let cleanup_mfa = PostgresMfaChallengeStore::new(db.clone());
+
     let cleanup_sessions = session_store.clone();
     let cleanup_refresh = refresh_store.clone();
     let cleanup_keys = api_key_store.clone();
@@ -213,6 +233,27 @@ pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, "API-key cleanup failed"),
             }
+            match cleanup_recent.purge_expired().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "purged expired re-authentication windows")
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "recent-auth cleanup failed"),
+            }
+            match cleanup_throttle.purge_expired().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "purged expired login throttle rows")
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "login throttle cleanup failed"),
+            }
+            match cleanup_mfa.purge_expired().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "purged expired MFA challenges")
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "MFA challenge cleanup failed"),
+            }
         }
     });
 
@@ -238,6 +279,8 @@ pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>
         .state(db)
         .state(sessions)
         .state(hasher)
+        .state(throttle)
+        .state(recent_auth)
         .auth(auth)
         .routes(routes![login, logout, me, list_items, create_item])
         .observe(ObserveConfig::new().health_check("database", move || {
@@ -257,8 +300,24 @@ async fn login(
     State(sessions): State<SessionManager>,
     State(hasher): State<PasswordHasher>,
     State(auth): State<AuthService>,
+    State(throttle): State<Arc<dyn LoginThrottle>>,
     Validated(Json(input)): Validated<Json<LoginInput>>,
 ) -> ApiResult<Response> {
+    let account = input.email.trim();
+    if matches!(
+        throttle.check(account).await.map_err(throttle_error)?,
+        LoginDecision::Throttled { .. }
+    ) {
+        auth.emit(
+            AuditEvent::new(AuditAction::LoginFailed, AuditOutcome::Denied)
+                .with_reason("login_throttled"),
+        );
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "login_throttled",
+            "Too many failed login attempts. Please try again later.",
+        ));
+    }
     let row = db
         .connection()
         .query_one(statement(
@@ -273,6 +332,10 @@ async fn login(
         .transpose()
         .map_err(DataError::from)?;
     if !hasher.verify_or_dummy(&input.password, stored_hash.as_deref()) {
+        throttle
+            .record_failure(account)
+            .await
+            .map_err(throttle_error)?;
         auth.emit(AuditEvent::new(
             AuditAction::LoginFailed,
             AuditOutcome::Failure,
@@ -280,6 +343,10 @@ async fn login(
         return Err(ApiError::unauthorized("Invalid email or password."));
     }
     let Some(row) = row else {
+        throttle
+            .record_failure(account)
+            .await
+            .map_err(throttle_error)?;
         auth.emit(AuditEvent::new(
             AuditAction::LoginFailed,
             AuditOutcome::Failure,
@@ -294,6 +361,10 @@ async fn login(
         .filter(|role| !role.is_empty())
         .map(str::to_owned)
         .collect();
+    throttle
+        .record_success(account)
+        .await
+        .map_err(throttle_error)?;
     let issued = sessions
         .create(id.clone(), roles, Vec::new())
         .await
@@ -325,12 +396,20 @@ async fn login(
     tag = "auth",
     summary = "End the current session"
 )]
-async fn logout(State(sessions): State<SessionManager>, user: AuthUser) -> ApiResult<Response> {
+async fn logout(
+    State(sessions): State<SessionManager>,
+    State(recent_auth): State<Arc<dyn RecentAuthStore>>,
+    user: AuthUser,
+) -> ApiResult<Response> {
     if let Some(session_id) = user.context().session_id.as_deref() {
         sessions.revoke_by_id(session_id).await.map_err(|error| {
             tracing::error!(%error, "failed to revoke session");
             ApiError::internal("Could not log out.")
         })?;
+        recent_auth
+            .revoke(session_id)
+            .await
+            .map_err(ApiError::internal_from)?;
     }
     let mut response = NoContent.into_response();
     response.headers_mut().insert(
@@ -403,6 +482,11 @@ async fn create_item(
     let item = row_to_item(row)?;
     tx.commit().await?;
     Ok(Json(item))
+}
+
+fn throttle_error(error: impl std::fmt::Display) -> ApiError {
+    tracing::error!(%error, "login throttle backend failed");
+    ApiError::internal("Authentication is temporarily unavailable.")
 }
 
 fn row_to_item(row: QueryResult) -> ApiResult<Item> {

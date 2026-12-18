@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only run package/SBOM checks"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+
+jobs:
+  sbom-and-dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Generate CycloneDX SBOM
+        run: python3 scripts/generate-sbom.py > sbom.cdx.json
+      - name: Package enumeration dry run
+        run: scripts/release-dry-run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+      - name: Attest SBOM provenance
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: Cargo.lock
+          sbom-path: sbom.cdx.json
+      - name: Publish crates (trusted publishing) - requires configured crates.io OIDC
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+        run: |
+          echo "Trusted publishing job requires crates.io trusted publisher configuration and crate reservation; see docs/release-checklist.md." >&2
+          exit 1

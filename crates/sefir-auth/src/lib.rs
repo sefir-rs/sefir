@@ -8,10 +8,13 @@
 mod api_key;
 mod audit;
 mod audit_file;
+mod audit_forward;
 mod crypto;
 mod error;
 mod jwt;
+mod key_provider;
 mod mfa;
+mod mfa_service;
 #[cfg(feature = "oidc")]
 pub mod oidc;
 mod password;
@@ -32,32 +35,47 @@ pub use api_key::{
 };
 pub use audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, MemoryAuditSink, NoopAuditSink};
 pub use audit_file::{AuditFileReport, FileAuditSink};
+#[cfg(feature = "audit-forward")]
+pub use audit_forward::HttpAuditForwarder;
+pub use audit_forward::{
+    AuditBatchConfig, AuditBatchForwarder, AuditBatchReport, AuditBatchWorker, BatchedAuditSink,
+    SpoolingAuditForwarder,
+};
 pub use error::AuthError;
 pub use jsonwebtoken::{Algorithm as JwtAlgorithm, DecodingKey, EncodingKey};
 pub use jwt::{JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, TokenClaims};
+pub use key_provider::{
+    FileSecretKeyProvider, InMemoryKeyProvider, SecretKeyProvider, VersionedKey,
+};
 pub use mfa::{
-    IssuedMfaChallenge, MfaChallenge, MfaChallengeConfig, MfaChallengeManager, RecoveryCodes,
-    TotpAlgorithm, TotpConfig, TotpEnrollment, enroll_totp, find_recovery_code, generate_totp,
-    verify_totp,
+    IssuedMfaChallenge, MemoryMfaChallengeStore, MfaChallenge, MfaChallengeConfig,
+    MfaChallengeManager, MfaChallengeService, MfaChallengeStore, RecoveryCodes, TotpAlgorithm,
+    TotpConfig, TotpEnrollment, enroll_totp, find_recovery_code, generate_totp, verify_totp,
+};
+pub use mfa_service::{
+    MemoryMfaFactorStore, MfaFactorRecord, MfaFactorService, MfaFactorStore, MfaFactorVerification,
 };
 #[cfg(feature = "oidc")]
 pub use oidc::{
-    Audience, IdTokenClaims, OidcAuthorization, OidcClient, OidcClientBuilder, OidcError,
-    OidcIdentity, OidcLoginTransaction, OidcProviderMetadata,
+    Audience, IdTokenClaims, MemoryOidcTransactionStore, OidcAuthorization, OidcCallback,
+    OidcClient, OidcClientBuilder, OidcError, OidcIdentity, OidcLoginTransaction,
+    OidcProviderMetadata, OidcTransactionStore, parse_oidc_callback,
 };
 pub use password::{
     Argon2Calibration, MIN_ITERATIONS, MIN_MEMORY_KIB, MIN_OUTPUT_BYTES, PasswordHasher,
 };
 #[cfg(feature = "sea-orm-store")]
 pub use postgres_store::{
-    AUTH_SCHEMA_SQL, PostgresApiKeyStore, PostgresRefreshTokenStore, PostgresSessionStore,
+    AUTH_SCHEMA_SQL, PostgresApiKeyStore, PostgresLoginLimiter, PostgresMfaChallengeStore,
+    PostgresMfaFactorStore, PostgresRecentAuth, PostgresRefreshTokenStore, PostgresSessionStore,
     ensure_auth_schema,
 };
 pub use rbac::{AuthContext, AuthMethod, Rbac};
 pub use recent_auth::{RecentAuth, RecentAuthStore};
 #[cfg(feature = "redis-store")]
 pub use redis_store::{
-    RedisApiKeyStore, RedisLoginLimiter, RedisRecentAuth, RedisRefreshTokenStore, RedisSessionStore,
+    RedisApiKeyStore, RedisLoginLimiter, RedisMfaChallengeStore, RedisRecentAuth,
+    RedisRefreshTokenStore, RedisSessionStore,
 };
 pub use refresh::{
     IssuedRefreshToken, IssuedSessionTokens, LinkedRefreshRotation, MemoryRefreshTokenStore,
@@ -69,4 +87,7 @@ pub use session::{
     SessionManager, SessionRecord, SessionStore,
 };
 pub use throttle::{LoginDecision, LoginLimiter, LoginLimiterConfig, LoginThrottle};
-pub use totp_cipher::TotpSecretCipher;
+pub use totp_cipher::{
+    ReencryptedTotpSecret, TOTP_SECRET_KEY_PURPOSE, TotpSecretCipher, TotpSecretProtector,
+    VersionedTotpCipher,
+};

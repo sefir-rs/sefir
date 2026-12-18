@@ -21,6 +21,7 @@ use redis::aio::ConnectionManager;
 use crate::api_key::{ApiKeyRecord, ApiKeyStore};
 use crate::crypto::sha256_token;
 use crate::error::AuthError;
+use crate::mfa::{MfaChallenge, MfaChallengeStore};
 use crate::recent_auth::RecentAuthStore;
 use crate::refresh::{RefreshTokenRecord, RefreshTokenStore};
 use crate::session::{SessionRecord, SessionStore};
@@ -1232,6 +1233,226 @@ impl LoginThrottle for RedisLoginLimiter {
     }
 }
 
+// ---------- Shared single-use MFA challenges ----------
+
+const DEFAULT_MAX_PENDING_MFA_CHALLENGES: usize = 100_000;
+
+const MFA_INSERT: &str = r#"
+local now = tonumber(ARGV[1])
+local expires = tonumber(ARGV[2])
+local max_pending = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local value = ARGV[5]
+local token = ARGV[6]
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  return 0
+end
+if redis.call('ZCARD', KEYS[2]) >= max_pending then
+  return -1
+end
+redis.call('SET', KEYS[1], value, 'EX', ttl)
+redis.call('ZADD', KEYS[2], expires, token)
+return 1
+"#;
+
+const MFA_CONSUME: &str = r#"
+local value = redis.call('GET', KEYS[1])
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+return value
+"#;
+
+const MFA_PENDING_COUNT: &str = r#"
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+return redis.call('ZCARD', KEYS[1])
+"#;
+
+const MFA_PURGE: &str = r#"
+local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+for _, token in ipairs(expired) do
+  redis.call('DEL', ARGV[2] .. ':mfa:' .. token)
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+return #expired
+"#;
+
+/// Redis-backed [`MfaChallengeStore`] with single-use GET/DEL consumption and
+/// a sorted-set expiry index for pending-count capacity checks and cleanup.
+///
+/// Data keys expire through Redis TTL; the index is pruned on insert/count/
+/// purge. Multi-key Lua scripts assume a single Redis primary/shared slot.
+#[derive(Clone)]
+pub struct RedisMfaChallengeStore {
+    manager: ConnectionManager,
+    prefix: String,
+    max_pending: usize,
+    insert_script: Script,
+    consume_script: Script,
+    count_script: Script,
+    purge_script: Script,
+}
+
+impl fmt::Debug for RedisMfaChallengeStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RedisMfaChallengeStore")
+            .field("prefix", &self.prefix)
+            .field("max_pending", &self.max_pending)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RedisMfaChallengeStore {
+    /// Connects to Redis with the default 100,000 pending-challenge cap.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for an invalid URL and
+    /// [`AuthError::Store`] when the connection fails.
+    pub async fn connect(url: &str) -> Result<Self, AuthError> {
+        Ok(Self::from_manager(connect_manager(url).await?))
+    }
+
+    /// Wraps an existing Redis connection manager.
+    #[must_use]
+    pub fn from_manager(manager: ConnectionManager) -> Self {
+        Self {
+            manager,
+            prefix: DEFAULT_PREFIX.to_owned(),
+            max_pending: DEFAULT_MAX_PENDING_MFA_CHALLENGES,
+            insert_script: Script::new(MFA_INSERT),
+            consume_script: Script::new(MFA_CONSUME),
+            count_script: Script::new(MFA_PENDING_COUNT),
+            purge_script: Script::new(MFA_PURGE),
+        }
+    }
+
+    /// Sets the Redis key prefix.
+    #[must_use]
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    /// Sets the pending-challenge capacity; inserts at or above the limit fail
+    /// closed with [`AuthError::Mfa`].
+    #[must_use]
+    pub fn with_max_pending(mut self, max_pending: usize) -> Self {
+        self.max_pending = max_pending;
+        self
+    }
+
+    fn data_key(&self, token_hash: &str) -> (String, String) {
+        let hashed = sha256_token(token_hash.as_bytes());
+        (format!("{}:mfa:{}", self.prefix, hashed), hashed)
+    }
+
+    fn index_key(&self) -> String {
+        format!("{}:mfa:index", self.prefix)
+    }
+
+    /// Deletes expired pending challenges now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] on Redis failure.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.purge_expired_at(now_secs()).await
+    }
+}
+
+#[async_trait]
+impl MfaChallengeStore for RedisMfaChallengeStore {
+    async fn insert(
+        &self,
+        token_hash: &str,
+        challenge: MfaChallenge,
+        now_secs: u64,
+    ) -> Result<(), AuthError> {
+        let encoded = serde_json::to_string(&challenge)
+            .map_err(|error| AuthError::Store(format!("MFA challenge encode failed: {error}")))?;
+        let ttl = challenge.expires_at.saturating_sub(now_secs).max(1);
+        let (data_key, hashed) = self.data_key(token_hash);
+        let mut conn = self.manager.clone();
+        let result: i64 = self
+            .insert_script
+            .key(data_key)
+            .key(self.index_key())
+            .arg(now_secs)
+            .arg(challenge.expires_at)
+            .arg(self.max_pending)
+            .arg(ttl)
+            .arg(encoded)
+            .arg(hashed)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        match result {
+            1 => Ok(()),
+            0 => Err(AuthError::Store(
+                "MFA challenge token hash already exists".to_owned(),
+            )),
+            -1 => Err(AuthError::Mfa(
+                "too many pending MFA challenges; retry later".to_owned(),
+            )),
+            _ => Err(AuthError::Store(
+                "MFA challenge insert script returned an invalid status".to_owned(),
+            )),
+        }
+    }
+
+    async fn consume(
+        &self,
+        token_hash: &str,
+        now_secs: u64,
+    ) -> Result<Option<MfaChallenge>, AuthError> {
+        let (data_key, hashed) = self.data_key(token_hash);
+        let mut conn = self.manager.clone();
+        let value: Option<String> = self
+            .consume_script
+            .key(data_key)
+            .key(self.index_key())
+            .arg(hashed)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let challenge: MfaChallenge = serde_json::from_str(&value)
+            .map_err(|error| AuthError::Store(format!("MFA challenge decode failed: {error}")))?;
+        if challenge.expires_at <= now_secs {
+            return Ok(None);
+        }
+        Ok(Some(challenge))
+    }
+
+    async fn pending_count(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let mut conn = self.manager.clone();
+        let count: i64 = self
+            .count_script
+            .key(self.index_key())
+            .arg(now_secs)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let mut conn = self.manager.clone();
+        let removed: i64 = self
+            .purge_script
+            .key(self.index_key())
+            .arg(now_secs)
+            .arg(&self.prefix)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(store_error)?;
+        Ok(usize::try_from(removed).unwrap_or(0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1568,5 +1789,79 @@ mod tests {
             .await
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires REDIS_URL pointing at a disposable Redis server"]
+    async fn redis_mfa_challenge_store_is_atomic_and_capacity_bounded() {
+        let url = std::env::var("REDIS_URL").expect("REDIS_URL must be set for this test");
+        let prefix = format!(
+            "sefir:test:{}:{}:mfa",
+            std::process::id(),
+            crate::crypto::random_hex(4).expect("prefix")
+        );
+        let store = RedisMfaChallengeStore::connect(&url)
+            .await
+            .expect("connect")
+            .with_prefix(&prefix)
+            .with_max_pending(2);
+        let other = RedisMfaChallengeStore::connect(&url)
+            .await
+            .expect("connect second")
+            .with_prefix(&prefix)
+            .with_max_pending(2);
+        let now = 1_700_000_000;
+        let challenge = |subject: &str, expires_at: u64| MfaChallenge {
+            subject: subject.to_owned(),
+            roles: vec!["member".to_owned()],
+            expires_at,
+        };
+        store
+            .insert("hash-1", challenge("user-1", now + 60), now)
+            .await
+            .expect("insert one");
+        other
+            .insert("hash-2", challenge("user-2", now + 60), now)
+            .await
+            .expect("insert two");
+        assert!(matches!(
+            store
+                .insert("hash-3", challenge("user-3", now + 60), now)
+                .await,
+            Err(AuthError::Mfa(_))
+        ));
+        assert!(matches!(
+            store
+                .insert("hash-1", challenge("dup", now + 60), now)
+                .await,
+            Err(AuthError::Store(_))
+        ));
+        assert_eq!(other.pending_count(now).await.expect("count"), 2);
+
+        let (first, second) = tokio::join!(
+            store.consume("hash-1", now + 1),
+            other.consume("hash-1", now + 1)
+        );
+        let winners = [first.expect("consume one"), second.expect("consume two")];
+        assert_eq!(winners.iter().filter(|entry| entry.is_some()).count(), 1);
+        assert_eq!(
+            store.consume("hash-1", now + 2).await.expect("replay"),
+            None
+        );
+        assert_eq!(
+            other
+                .consume("hash-2", now + 60)
+                .await
+                .expect("expired boundary"),
+            None
+        );
+        assert_eq!(store.pending_count(now).await.expect("count"), 0);
+
+        store
+            .insert("old", challenge("old", now), now.saturating_sub(10))
+            .await
+            .expect("insert expired");
+        assert_eq!(store.purge_expired_at(now).await.expect("purge expired"), 1);
+        assert_eq!(store.consume("old", now).await.expect("purged"), None);
     }
 }

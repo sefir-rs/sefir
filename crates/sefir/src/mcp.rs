@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::FromRequest;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -56,17 +57,63 @@ Sefir is a secure-by-default, FastAPI-style web API framework for Rust
 4. Run tests and verify `/mcp` still reports the updated metadata.
 "#;
 
+/// Parsed MCP operation presented to an [`McpAuthorizer`].
+///
+/// Fields are borrowed from the validated JSON-RPC request and never contain
+/// arbitrary request bodies beyond the tool, resource, or prompt name selected
+/// by the caller. Custom authorizers can ignore fields they do not use; the
+/// built-in RBAC authorizer maps them to permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpOperation<'a> {
+    /// JSON-RPC method (`initialize`, `tools/call`, `resources/read`, ...).
+    pub method: &'a str,
+    /// Tool name for `tools/call`, when it is a string.
+    pub tool: Option<&'a str>,
+    /// Resource URI for `resources/read`, when it is a string.
+    pub resource: Option<&'a str>,
+    /// Prompt name for `prompts/get`, when it is a string.
+    pub prompt: Option<&'a str>,
+    /// True when the request asks for hidden route metadata (and the endpoint
+    /// permits revealing it). Authorizers should require an extra permission.
+    pub include_hidden: bool,
+    /// True for JSON-RPC notifications (requests without an `id`).
+    pub notification: bool,
+}
+
+impl McpOperation<'_> {
+    /// Returns a short, secret-free target label for audit events.
+    #[must_use]
+    pub fn target(&self) -> String {
+        if let Some(tool) = self.tool {
+            format!("tool:{tool}")
+        } else if let Some(resource) = self.resource {
+            format!("resource:{resource}")
+        } else if let Some(prompt) = self.prompt {
+            format!("prompt:{prompt}")
+        } else {
+            format!("method:{}", self.method)
+        }
+    }
+}
+
 /// Request-level authorization hook for the MCP endpoint.
 ///
 /// Implement this to enforce application identity/RBAC policy (for example by
 /// verifying a session, JWT, or API key from request headers with an
-/// application-owned async lookup). Return `Ok(())` to allow the request or an
-/// [`ApiError`] (for example `401`/`403`) to reject it. The hook runs after
-/// the optional static bearer token check and before JSON-RPC dispatch.
+/// application-owned async lookup, or by delegating to
+/// [`crate::McpRbacAuthorizer`] when the `auth` feature is enabled). Return
+/// `Ok(())` to allow the request or an [`ApiError`] (for example `401`/`403`)
+/// to reject it. The hook runs after the optional static bearer token check,
+/// after JSON-RPC envelope parsing, and before dispatch; malformed JSON-RPC
+/// never reaches an application handler.
 #[async_trait]
 pub trait McpAuthorizer: Send + Sync {
-    /// Authorizes one MCP request from its HTTP headers.
-    async fn authorize(&self, headers: &HeaderMap) -> Result<(), ApiError>;
+    /// Authorizes one parsed MCP request from its HTTP headers and operation.
+    async fn authorize(
+        &self,
+        headers: &HeaderMap,
+        operation: &McpOperation<'_>,
+    ) -> Result<(), ApiError>;
 }
 
 /// Configuration for the read-only MCP endpoint.
@@ -88,6 +135,11 @@ pub struct McpConfig {
     /// Set `true` to silence the production preflight warning when the
     /// endpoint is intentionally exposed behind your own access control.
     pub allow_in_production: bool,
+    /// Set `true` to allow exposing routes marked `hidden` through
+    /// `list_routes(include_hidden=true)`, `get_route`, and the
+    /// `sefir://routes` resource. Defaults to `false` (hidden routes are
+    /// omitted and look absent).
+    pub allow_hidden_routes: bool,
     /// Optional static bearer token required on every `/mcp` request via
     /// `Authorization: Bearer <token>`. Stored in [`Secret`] so `Debug`
     /// redacts it and it is zeroized on drop; missing/wrong credentials yield
@@ -105,6 +157,7 @@ impl fmt::Debug for McpConfig {
             .field("server_version", &self.server_version)
             .field("instructions", &self.instructions)
             .field("allow_in_production", &self.allow_in_production)
+            .field("allow_hidden_routes", &self.allow_hidden_routes)
             .field("bearer_token", &self.bearer_token)
             .field("authorizer", &self.authorizer.is_some())
             .finish()
@@ -127,6 +180,7 @@ impl McpConfig {
             server_version: env!("CARGO_PKG_VERSION").to_owned(),
             instructions: None,
             allow_in_production: false,
+            allow_hidden_routes: false,
             bearer_token: None,
             authorizer: None,
         }
@@ -229,6 +283,20 @@ impl McpConfig {
         self
     }
 
+    /// Allows or suppresses hidden route metadata at the MCP endpoint.
+    ///
+    /// Hidden routes (`#[get("/internal", hidden)]`) are omitted from
+    /// `list_routes`, look absent to `get_route`, and are filtered out of the
+    /// `sefir://routes` resource unless this is `true`. Even when enabled,
+    /// configure [`crate::McpRbacAuthorizer`] with a distinct
+    /// `mcp:routes:hidden` permission so only privileged principals can see
+    /// them.
+    #[must_use]
+    pub fn allow_hidden_routes(mut self, allow: bool) -> Self {
+        self.allow_hidden_routes = allow;
+        self
+    }
+
     fn effective_instructions(&self) -> String {
         self.instructions
             .clone()
@@ -300,22 +368,44 @@ fn mcp_unauthorized_response() -> Response {
     response
 }
 
+struct McpBody(Bytes);
+
+impl<S> FromRequest<S> for McpBody
+where
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match Bytes::from_request(request, state).await {
+            Ok(bytes) => Ok(Self(bytes)),
+            Err(rejection) => {
+                let status = rejection.status();
+                if status == StatusCode::PAYLOAD_TOO_LARGE {
+                    Err(ApiError::new(
+                        status,
+                        "payload_too_large",
+                        "The request body is too large.",
+                    ))
+                } else {
+                    tracing::debug!(%rejection, "MCP request body could not be read");
+                    Err(ApiError::bad_request("The request body could not be read."))
+                }
+            }
+        }
+    }
+}
+
 async fn mcp_post(
     Extension(context): Extension<Arc<McpContext>>,
     headers: HeaderMap,
-    body: Bytes,
+    McpBody(body): McpBody,
 ) -> Response {
     if !mcp_authorized(&context, &headers) {
         return mcp_unauthorized_response();
-    }
-    if let Some(authorizer) = &context.config.authorizer
-        && let Err(error) = authorizer.authorize(&headers).await
-    {
-        let mut response = error.into_response();
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return response;
     }
     let request: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
@@ -347,6 +437,18 @@ async fn mcp_post(
             "Invalid Request: method must be a string",
         );
     };
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    let notification = !object.contains_key("id");
+    let operation = mcp_operation(method, &params, &context.config, notification);
+    if let Some(authorizer) = &context.config.authorizer
+        && let Err(error) = authorizer.authorize(&headers, &operation).await
+    {
+        let mut response = error.into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     // A missing `id` marks a JSON-RPC notification (for example
     // `notifications/initialized`); MCP Streamable HTTP expects 202 Accepted.
     let Some(id) = object.get("id").cloned() else {
@@ -360,10 +462,42 @@ async fn mcp_post(
             "Invalid Request: id must be a string, number, or null",
         );
     }
-    let params = object.get("params").cloned().unwrap_or(Value::Null);
     match dispatch(&context, method, &params) {
         Ok(result) => rpc_result_response(id, result),
         Err(error) => rpc_error_response(StatusCode::OK, id, error.code, &error.message),
+    }
+}
+
+fn mcp_operation<'a>(
+    method: &'a str,
+    params: &'a Value,
+    config: &McpConfig,
+    notification: bool,
+) -> McpOperation<'a> {
+    let tool = (method == "tools/call")
+        .then(|| params.get("name").and_then(Value::as_str))
+        .flatten();
+    let resource = (method == "resources/read")
+        .then(|| params.get("uri").and_then(Value::as_str))
+        .flatten();
+    let prompt = (method == "prompts/get")
+        .then(|| params.get("name").and_then(Value::as_str))
+        .flatten();
+    let include_hidden = config.allow_hidden_routes
+        && (tool == Some("list_routes")
+            && params
+                .get("arguments")
+                .and_then(|arguments| arguments.get("include_hidden"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            || resource == Some("sefir://routes"));
+    McpOperation {
+        method,
+        tool,
+        resource,
+        prompt,
+        include_hidden,
+        notification,
     }
 }
 
@@ -502,6 +636,9 @@ fn list_routes_tool(context: &McpContext, arguments: &Value) -> Value {
         .get("include_hidden")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if include_hidden && !context.config.allow_hidden_routes {
+        return tool_error("Hidden route metadata is disabled by server policy.");
+    }
     let tag = arguments
         .get("tag")
         .and_then(Value::as_str)
@@ -551,11 +688,11 @@ fn get_route_tool(context: &McpContext, arguments: &Value) -> Value {
     let (Some(method), Some(path)) = (method, path) else {
         return tool_error("get_route requires string `method` and `path` arguments.");
     };
-    let Some(spec) = context
-        .routes
-        .iter()
-        .find(|spec| spec.method.as_str().eq_ignore_ascii_case(method) && spec.path == path)
-    else {
+    let Some(spec) = context.routes.iter().find(|spec| {
+        spec.method.as_str().eq_ignore_ascii_case(method)
+            && spec.path == path
+            && (context.config.allow_hidden_routes || !spec.hidden)
+    }) else {
         return tool_error(format!(
             "Route {method} {path} was not found. Call list_routes to see registered routes."
         ));
@@ -587,7 +724,8 @@ fn framework_info(context: &McpContext) -> Value {
         "mcp": {
             "endpoint": context.config.path,
             "protocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
-            "readOnly": true
+            "readOnly": true,
+            "allowHiddenRoutes": context.config.allow_hidden_routes
         },
         "features": features,
         "registeredRoutes": context.routes.len(),
@@ -601,7 +739,7 @@ fn framework_info(context: &McpContext) -> Value {
         ],
         "securityNotes": [
             "This MCP endpoint exposes read-only route/OpenAPI metadata and never executes handlers, so handlers must still enforce authorization themselves.",
-            "`include_hidden=true` reveals hidden route metadata; do not enable this endpoint on untrusted networks.",
+            "Hidden route metadata is denied unless McpConfig::allow_hidden_routes(true) is set; even then use McpRbacAuthorizer so only privileged principals hold mcp:routes:hidden.",
             "The production preflight flags `.mcp(...)` unless McpConfig::allow_in_production(true) is set behind your own access control."
         ],
         "guideResource": "sefir://framework"
@@ -691,7 +829,12 @@ fn read_resource(context: &McpContext, params: &Value) -> Result<Value, RpcError
     };
     let (mime_type, text) = match uri {
         "sefir://routes" => {
-            let routes: Vec<Value> = context.routes.iter().map(route_detail).collect();
+            let routes: Vec<Value> = context
+                .routes
+                .iter()
+                .filter(|spec| context.config.allow_hidden_routes || !spec.hidden)
+                .map(route_detail)
+                .collect();
             (
                 "application/json",
                 serde_json::to_string_pretty(&routes).unwrap_or_else(|_| "[]".to_owned()),

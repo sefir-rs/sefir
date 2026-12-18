@@ -27,9 +27,21 @@ a phase ends when its gate is met, not when a calendar says so.
 - [x] MCP endpoint optional static bearer-token protection
       (`McpConfig::bearer_token`, constant-time check, `401` +
       `WWW-Authenticate: Bearer`, secret redaction) and tests.
-- [ ] MCP endpoint per-user/RBAC auth integration (reuse `sefir-auth`
-      extractors) and CI/live client compatibility matrix against popular MCP
-      clients.
+- [x] MCP per-user/RBAC auth integration: `McpRbacAuthorizer` authenticates
+      API keys/JWTs/sessions through `AuthService::authenticate_headers` and
+      enforces `mcp:access` plus per-tool/resource/prompt `Rbac`/scope
+      permissions with `mcp_access_allowed`/`mcp_access_denied` audit events;
+      `McpOperation` exposes parsed targets to custom and built-in authorizers;
+      hidden route metadata is denied by default unless
+      `allow_hidden_routes(true)` and `mcp:routes:hidden` (ADR-0023).
+- [x] MCP HTTP boundary evidence: deep-JSON/body-limit `413`/rate-limit `429`
+      tests, Problem Details for oversized MCP bodies,
+      `fuzz/fuzz_targets/mcp_json.rs` in the nightly matrix, Streamable HTTP
+      handshake conformance test, and
+      [`docs/mcp-client-compatibility.md`](docs/mcp-client-compatibility.md).
+- [ ] Live compatibility matrix runs against interactive third-party desktop/
+      GUI MCP clients (external client runtimes not available in CI; the
+      HTTP-level conformance flow and per-client guidance are documented).
 - [x] Request IDs, tracing layer, graceful shutdown, in-memory test client.
 - [x] `examples/hello` and `examples/todo` with end-to-end tests.
 - [x] Compile-fail tests for route/validation macros (`trybuild`), passing on
@@ -84,10 +96,10 @@ a phase ends when its gate is met, not when a calendar says so.
       allowlist, disabled request timeout, missing global rate limit, disabled
       CSP/nosniff/HSTS (or zero max-age), missing HTTPS detection
       (`assume_https` or `trusted_proxies`), or enabled docs.
-- [ ] Extend the production preflight to auth/config secrets and debug-settings
-      checks once those configuration layers exist. Auth checks (local-dev
-      session cookies, JWT `typ`/leeway, audit sink) are implemented; debug
-      settings and arbitrary config-secret redaction remain.
+- [x] Production preflight config/debug checks (ADR-0028): `DebugSettings`
+      flags, exposed readiness details, non-HTTPS OTLP endpoints, plus
+      `redact_config_json` recursive config-dump redaction; auth checks
+      (local-dev session cookies, JWT `typ`/leeway, audit sink) remain included.
 - [x] CSRF protection for cookie-authenticated unsafe methods (per-session
       synchronizer token enforced by the auth extractor).
 - [x] RFC 7239 `Forwarded` parser (preferred over `X-Forwarded-For`/`-Proto`
@@ -104,11 +116,15 @@ a phase ends when its gate is met, not when a calendar says so.
       streaming chunk reads into bounded memory, Problem Details 400/413/415/
       422 mapping, metadata-only Debug, OpenAPI `multipart/form-data` schema,
       `TestRequest::multipart`, and integration tests (ADR-0014).
-- [ ] Disk-spooled/streaming upload processing and decompression-bomb
-      protection if/when request decompression is added.
-- [ ] Complete fail-closed production profile once auth/config secrets exist
-      (JWT/session keys, HSTS policy, banned debug settings, secret redaction
-      in config dumps). Auth session/JWT/audit checks are in place.
+- [x] Disk-spooled upload processing (ADR-0027): `SpooledMultipart`/
+      `SpooledMultipartConfig`/`SpooledFile` stream file parts to temp files
+      with cleanup/persist, limits, OpenAPI metadata, `validate_upload_content`/
+      `detect_file_kind`/`sanitize_file_name`, compressed `Content-Encoding`
+      rejected with `415`, and a `multipart` fuzz target.
+- [x] Fail-closed production preflight additions: auth session/JWT/audit
+      checks, `DebugSettings` ban list, readiness-detail exposure and non-HTTPS
+      OTLP endpoint checks, and `redact_config_json` diagnostics redaction
+      (application-specific config secrets still need manual review).
 - [x] Example showing the full security policy (`examples/production` and the
       `production` project template).
 - [ ] Threat-model v2, ZAP baseline, and recorded nightly fuzz runs.
@@ -157,9 +173,15 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       azp/at_hash validation, asymmetric ID-token verification with array
       audience support, single JWKS-refresh retry on unknown `kid`, mock
       provider tests. Application login/callback routes remain app code.
-- [ ] Live-provider OIDC interoperability tests (RSA/EC keys, discovery
-      failure matrix, provider error callbacks), provider refresh-token and
-      back-channel logout handling.
+- [x] OIDC callback helpers and fixture matrix (ADR-0026):
+      `parse_oidc_callback`, `OidcTransactionStore`/
+      `MemoryOidcTransactionStore`, single-use `complete_callback` consuming
+      transactions on success/provider errors; RSA/EC/EdDSA provider fixtures,
+      discovery/JWKS failure cases, clock-skew leeway tests, ignored live
+      provider discovery smoke test.
+- [ ] Live interactive OIDC provider login evidence and provider refresh-token/
+      back-channel logout (explicitly application-owned/out of scope for 0.x
+      per ADR-0026; requires external test IdP credentials).
 - [x] MFA primitives: RFC 6238 TOTP enrollment/verification (replay-step
       tracking, skew cap, redacted output) and 96-bit one-time recovery codes
       with constant-time hash lookup (unit-tested against RFC 6238 vectors).
@@ -177,9 +199,23 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       enforced on admin mutations and MFA enrollment (`403
       reauthentication_required` / `reauth_session_required`), audit events,
       and admin SPA confirm-dialog retry flow (ADR-0015).
-- [ ] Production admin hardening: real user/store persistence, shared recent
-      auth storage for multi-instance deployments, pagination/user management,
-      server-side session listing for DB stores, and UI localization.
+- [x] Shared-state prerequisites for production admin: Redis/PostgreSQL
+      recent-auth storage, DB-backed session listing (`SessionStore::list`),
+      durable auth/audit/idempotency stores, and scheduled cleanup in the
+      production example/template (ADRs 0018/0022/0024).
+- [x] Admin user backend (ADR-0030): recent-admin-gated user CRUD with
+      validation/self/last-admin guards, session/MFA cleanup, audit events, and
+      bounded pagination on user/session/family/key/audit listing APIs.
+- [x] Admin SPA user CRUD controls wired to recent-auth-gated create/update/
+      delete endpoints (dialogs, role selection, delete confirmation, rebuilt
+      committed bundle).
+- [x] Admin SPA localization: English/Turkish `I18nProvider`/`useI18n`,
+      `LocaleToggle` in login/layout, persisted locale, locale-aware date and
+      relative-time formatting; translated shell, login/MFA, overview, users,
+      sessions, refresh families, API keys, audit, dialogs, toasts, and errors.
+- [ ] Full production admin SPA: persistent user/audit/UI integration and a
+      durable production admin deployment template (ADR-0030); the current
+      bilingual panel still uses in-memory demo stores.
 - [x] MFA login ceremony in `examples/secure-api`: authenticated TOTP
       enrollment (secret, `otpauth://` URL, recovery codes returned once),
       password step issues a single-use hashed challenge with no session
@@ -225,13 +261,40 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       `LoginLimiter` adapters plus `RedisRecentAuth` and `RedisLoginLimiter`
       (Lua/Redis TIME lockout, hashed account keys, TTL), live Redis and
       PostgreSQL tests (ADR-0019).
-- [ ] Built-in MFA framework helpers beyond the example; scheduled cleanup
-      jobs in additional templates; wiring shared Redis recent-auth/login
-      throttle into examples; shared Redis/SeaORM idempotency stores; audit
-      file key rotation/batched forwarding; persistent KMS/secret-manager key
-      lifecycle and rotation for TOTP secrets. (The production example/template
-      now includes PostgreSQL auth stores, a durable audit file, and a cleanup
-      task.)
+- [x] Shared auth state helpers and wiring (ADR-0024): async
+      `MfaChallengeStore`/`MfaChallengeService` with memory, Redis, and
+      PostgreSQL stores; `PostgresRecentAuth` and `PostgresLoginLimiter`;
+      Redis/PostgreSQL auth schema hardened with startup advisory lock;
+      `examples/secure-api` supports `REDIS_URL`/`app_with_redis` shared
+      sessions/refresh/API keys/throttle/challenges/recent-auth;
+      `examples/production` and the `production` template use shared login
+      throttle and recent-auth with cleanup.
+- [x] Versioned key lifecycle helpers (ADR-0025): `SecretKeyProvider` /
+      `InMemoryKeyProvider`, `VersionedTotpCipher` with `v2:` versioned
+      ciphertexts + legacy `v1:` read compatibility + `reencrypt` migration,
+      and `FileAuditSink::rotate_key` atomic re-signing with temp-file/fsync/
+      rename; batched/remote audit forwarding design documented (no collector
+      integration yet).
+- [x] Framework MFA helpers beyond the example: `MfaFactorService`/
+      `MfaFactorStore` (memory + PostgreSQL), sealed-secret/recovery atomicity,
+      and `TotpSecretProtector`, wired into `examples/secure-api` (ADR-0030).
+- [x] Batched/remote audit forwarding implementation: `BatchedAuditSink`,
+      `AuditBatchWorker`, optional `audit-forward` `HttpAuditForwarder`, and
+      durable `SpoolingAuditForwarder` with bounded `0600` spool/replay
+      (ADR-0030).
+- [x] Mounted-key/secret-manager integration seam: `FileSecretKeyProvider`
+      validates/reloads versioned key-ring JSON atomically for Vault Agent,
+      Kubernetes secrets, or SOPS sidecars (ADR-0030).
+- [ ] Deliberately application-owned / external integrations: built-in HTTP
+      TOTP login/enrollment endpoints tied to an application user/session
+      schema, managed cloud KMS SDK providers (external credentials), and
+      scheduled cleanup in `minimal`/`rest` templates (they have no auth
+      stores); the durable production example/template cleanup is complete.
+- [x] Shared idempotency stores: `PostgresIdempotencyStore` (conditional-upsert
+      reservation, guarded completion, in-flight-only release, expiry purge)
+      and `RedisIdempotencyStore` behind `redis-data` (single-key Lua scripts,
+      hashed keys, millisecond TTL, size limits), with live integration tests
+      (ADR-0022).
 - [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,
       `issue_with_session`/`rotate_with_session`, linked session ids on refresh
       records, previous-session revocation on rotation, and revocation of every
@@ -254,7 +317,10 @@ unchecked items above remain prerequisites to closing this gate.
       statements through the same connection/transaction layer (ADR-0020).
 - [x] `sefir-observe`: Prometheus metrics, structured logs, and
       readiness/liveness endpoints.
-- [ ] OpenTelemetry metrics/tracing export.
+- [x] OpenTelemetry metrics/tracing export (ADR-0028): optional `otel` feature
+      with OTLP/HTTP JSON `/v1/metrics` and `/v1/traces` exporter, W3C
+      `traceparent` propagation/response headers, bounded span buffer,
+      10,000-series metric cardinality cap, and mock-collector tests.
 - [x] `examples/production` with PostgreSQL, optional Redis rate limiter, and
       Docker Compose (plus matching `production` CLI template).
 
@@ -270,8 +336,9 @@ SeaORM backend features (MySQL/SQLite) and SeaORM 2.x are deferred; SeaORM
 - [x] Project templates: `minimal`, `rest`, and `production` (Postgres +
       session auth + security/observe/Redis).
 - [x] mdBook guide scaffold in `docs/book/`.
-- [ ] Security cookbook, migration notes from FastAPI and Axum, CI mdBook
-      build, and testing every documentation code block.
+- [x] Security cookbook (`docs/book/src/cookbook.md`), FastAPI/Axum migration
+      guide (`docs/book/src/migration.md`), CI mdBook build, and compiled
+      mdBook code-block tests (including cookbook/migration).
 
 **Gate:** a new user can go from README to a running documented API in under
 five minutes on a clean machine or container (CLI + templates are in place;
@@ -279,12 +346,17 @@ clean-machine verification and tested docs remain).
 
 ## v1.0 — Stability
 
-- Public API freeze, naming and consistency audit, `cargo-semver-checks`.
-- Independent security review (if resourced; otherwise the release is clearly
-  labelled as unaudited).
-- Long-running fuzz/soak tests, performance and latency budgets with published
-  methodology.
-- SBOM, signed tags/releases, trusted publishing, support-window policy.
+- [ ] Public API freeze, naming and consistency audit, `cargo-semver-checks`
+      baseline (needs published/versioned baseline; external).
+- [ ] Independent security review (if resourced; otherwise the release is
+      clearly labelled as unaudited; external).
+- [x] Load/soak script, methodology, and ignored soak smoke test
+      (`docs/benchmarks/load-soak-methodology.md`, ADR-0029); long-running
+      recorded soak/fuzz evidence remains a release gate.
+- [x] Release automation hooks: CycloneDX SBOM generator + release workflow,
+      ZAP baseline workflow, scoped mutation workflow (ADR-0029). Signed
+      tags/trusted publishing execution and support-window policy remain
+      external release gates (crates.io OIDC/domain/credentials).
 
 **Gate:** no open critical/high security findings; complete evidence for all
 security controls; no unresolved API breakage; release dry-run succeeds.

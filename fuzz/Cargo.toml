@@ -9,10 +9,11 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-sefir = { path = "../crates/sefir", default-features = false }
+sefir = { path = "../crates/sefir", default-features = false, features = ["mcp"] }
 sefir-core = { path = "../crates/sefir-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
 
 [[bin]]
 name = "email"
@@ -31,6 +32,20 @@ bench = false
 [[bin]]
 name = "route_paths"
 path = "fuzz_targets/route_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_json"
+path = "fuzz_targets/mcp_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multipart"
+path = "fuzz_targets/multipart.rs"
 test = false
 doc = false
 bench = false

@@ -51,7 +51,12 @@ DATABASE_URL=postgres://sefir:sefir@127.0.0.1:5432/sefir cargo test -p sefir-dat
 cargo test -p sefir-data --test postgres --locked  # skips cleanly without DATABASE_URL
 cargo test -p sefir --features data --test data --locked
 cargo test -p sefir-cli --locked
+cargo test -p sefir --test upload --locked
+cargo test -p sefir --features otel --test observe --locked
+cargo test -p sefir-observe --features otel --lib --locked
 cargo check -p sefir-example-production --locked
+scripts/release-dry-run.sh
+python3 scripts/generate-sbom.py > /tmp/sefir-sbom.json
 cargo machete --with-metadata --skip crates/sefir-cli/templates
 cargo build -p sefir --all-features --locked
 mdbook build docs/book -d target/mdbook

@@ -24,9 +24,15 @@ Handler options include `status = 201`, `body_limit = 65_536`, `tag`,
 Extractors turn invalid input into Problem Details responses:
 
 - `Json<T>` — JSON request body
-- `Multipart` — bounded `multipart/form-data` uploads (use as the final handler
-  argument; configure limits with `App::state(MultipartLimits { .. })`; raise
-  the raw cap per route with `body_limit = <bytes>`)
+- `Multipart` — bounded in-memory `multipart/form-data` uploads (use as the
+  final handler argument; configure limits with
+  `App::state(MultipartLimits { .. })`; raise the raw cap per route with
+  `body_limit = <bytes>`)
+- `SpooledMultipart` — disk-spooled file uploads for large files (configure
+  directory/limits with `App::state(SpooledMultipartConfig { .. })`; temp files
+  are removed on drop or moved with `SpooledFile::persist`; validate with
+  `detect_file_kind`/`validate_upload_content` and sanitize names with
+  `sanitize_file_name`)
 - `Validated<Json<T>>` / `Validated<Query<T>>` — runs `Validate`
 - `Query<T>`, `Path<T>`, `State<T>`
 - `AuthUser`, `OptionalAuthUser` (feature `auth`)
@@ -57,7 +63,9 @@ gives the `Vec<MultipartField>`. Text fields decode with `MultipartField::text`
 (422 on invalid UTF-8); `Debug` never prints field bytes. Defaults: 32 parts,
 64 KiB text parts, 8 MiB file parts, 16 MiB decoded total; override with
 `App::state(MultipartLimits { max_fields: 8, ..MultipartLimits::default() })`.
-OpenAPI automatically documents the `multipart/form-data` request body.
+OpenAPI automatically documents the `multipart/form-data` request body for
+both `Multipart` and `SpooledMultipart`. Request bodies with `Content-Encoding`
+other than `identity` are rejected with `415 unsupported_content_encoding`.
 
 `ClientIp` uses `Forwarded` (RFC 7239) when present, otherwise
 `X-Forwarded-For`, only when the direct peer is in

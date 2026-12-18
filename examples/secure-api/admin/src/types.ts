@@ -42,6 +42,17 @@ export interface AdminUser {
   mfaEnrolled: boolean;
 }
 
+export interface CreateUserInput {
+  username: string;
+  password: string;
+  roles: string[];
+}
+
+export interface UpdateUserInput {
+  roles: string[];
+  password?: string;
+}
+
 export interface AdminSession {
   id: string;
   subject: string;

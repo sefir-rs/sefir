@@ -22,7 +22,9 @@
 //! ```
 //!
 //! With the facade's `data` feature enabled, register the connection with
-//! `App::new().state(db).idempotency(idempotency)`.
+//! `App::new().state(db).idempotency(idempotency)`. Multi-instance deployments
+//! can swap [`MemoryIdempotencyStore`] for [`PostgresIdempotencyStore`] or,
+//! with the `redis` feature (facade `redis-data`), `RedisIdempotencyStore`.
 
 #![doc(html_root_url = "https://docs.rs/sefir-data/0.1.0")]
 
@@ -34,6 +36,9 @@ pub mod error;
 pub mod etag;
 pub mod idempotency;
 pub mod pagination;
+pub mod postgres_idempotency;
+#[cfg(feature = "redis")]
+pub mod redis_idempotency;
 pub mod tx;
 
 pub use db::{Database, DatabaseConfig};
@@ -46,4 +51,9 @@ pub use idempotency::{
 pub use pagination::{
     Cursor, DEFAULT_PAGE_LIMIT, MAX_CURSOR_BYTES, MAX_PAGE_LIMIT, Page, PageQuery,
 };
+pub use postgres_idempotency::{
+    IDEMPOTENCY_SCHEMA_SQL, PostgresIdempotencyStore, ensure_idempotency_schema,
+};
+#[cfg(feature = "redis")]
+pub use redis_idempotency::RedisIdempotencyStore;
 pub use tx::Tx;

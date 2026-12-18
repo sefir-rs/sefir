@@ -30,10 +30,10 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 > `routes`, `openapi`, `doctor`, `keygen`) have landed, with a PostgreSQL +
 > Redis production example and mdBook guide in `docs/book/`.
 > Redis- and PostgreSQL/SeaORM-backed auth stores are optional (`redis-auth`,
-> `postgres-auth` features); still missing: a built-in framework MFA
-> login endpoint, disk-spooled/streaming upload processing, OpenTelemetry
-> export, ZAP baseline, live OIDC provider tests, and the full security
-> evidence gates. Do
+> `postgres-auth` features), and shared Redis/PostgreSQL idempotency stores
+> are available via `data`/`redis-data`; still missing: a built-in framework MFA
+> login endpoint, ZAP baseline, live OIDC provider tests, and the full
+> security evidence gates. Do
 > not expose a Sefir app directly to the public internet without review. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
@@ -143,21 +143,21 @@ cargo run -p sefir-example-todo
 | Area | Included |
 |---|---|
 | Routing | `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`, `#[head]`, `#[options]`; explicit `routes![...]`; `status`, `body_limit`, `tag`, `summary`, `description`, `operation_id`, `security`, `hidden`, `body`, and `response` options |
-| Extraction | Problem-Details-returning `Json<T>`, `Validated<Json<T>>`, `Validated<Query<T>>`, `Query<T>`, `Path<T>`, type-indexed `State<T>`, and bounded `Multipart` (`MultipartLimits`: field count, names/filenames, text/file/total sizes; OpenAPI `multipart/form-data`; metadata-only `Debug`; 400/413/415/422 Problem Details) |
+| Extraction | Problem-Details-returning `Json<T>`, `Validated<Json<T>>`, `Validated<Query<T>>`, `Query<T>`, `Path<T>`, type-indexed `State<T>`, bounded `Multipart` (`MultipartLimits`: field count, names/filenames, text/file/total sizes; OpenAPI `multipart/form-data`; metadata-only `Debug`; 400/413/415/422 Problem Details), and disk-spooled `SpooledMultipart` (`SpooledMultipartConfig` directory/limits, temp-file cleanup/persist, `FileKind` magic detection, `validate_upload_content`, `sanitize_file_name`); request bodies with non-identity `Content-Encoding` are rejected with `415 unsupported_content_encoding` |
 | Validation | `#[derive(Validate)]` with `length(min, max)`, `range(min, max)`, `email`, and `skip`; nested structs, `Option<T>`, and `Vec<T>` validation; paths follow serialized field names |
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
-| AI coding (MCP, optional `mcp` feature) | Read-only Model Context Protocol endpoint via `App::mcp(McpConfig::new())` (default `POST /mcp`): JSON-RPC `initialize`/`ping`/`tools`/`resources`/`prompts`; tools `list_routes`, `get_route` (schemas/params/limits), `get_openapi`, `framework_info`; resources `sefir://routes`, `sefir://openapi`, `sefir://framework`; hidden routes excluded by default; production preflight flags it unless `allow_in_production(true)` |
+| AI coding (MCP, optional `mcp` feature) | Read-only Model Context Protocol endpoint via `App::mcp(McpConfig::new())` (default `POST /mcp`): JSON-RPC `initialize`/`ping`/`tools`/`resources`/`prompts`; tools `list_routes`, `get_route` (schemas/params/limits), `get_openapi`, `framework_info`; resources `sefir://routes`, `sefir://openapi`, `sefir://framework`; hidden routes denied unless `allow_hidden_routes(true)`; built-in `McpRbacAuthorizer` (API key/JWT/session + `Rbac`/scopes, per-tool/resource/prompt permissions, `mcp_access_allowed`/`mcp_access_denied` audit events); production preflight flags it unless `allow_in_production(true)` |
 | Errors | RFC 9457 `application/problem+json`; consistent 400/405/413/415/422/500 mapping; 404 and 405 fallbacks; `ApiError::internal_from` keeps internal details out of responses |
 | Security (`sefir-security`) | On by default: CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, COOP/CORP; 8 KiB URI, 100-header / 8 KiB header-value, 2 MiB body limit; 30 s request timeout; panic catching into sanitized `500` Problem Details. Opt-in: host allowlist, explicit-allowlist CORS (wildcard + credentials rejected), concurrency cap, rate limiting, HSTS, trusted-proxy CIDRs with RFC 7239 `Forwarded` (preferred) or `X-Forwarded-For` right-to-left resolution and single-value `X-Forwarded-Proto`; `ClientIp` extractor for handlers. Feature `client`: `SafeHttpClient` with SSRF protections. Feature `redis`: shared `RedisRateLimit` (atomic Lua fixed window, fails closed with `503 rate_limit_unavailable`) |
-| Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `App::validate_production()` refuses an empty host allowlist, disabled timeout, missing global rate limit, disabled CSP/nosniff/HSTS, missing HTTPS detection (`assume_https`/`trusted_proxies`), enabled interactive docs or unprotected MCP, local-development session cookies, disabled JWT `typ` checks, excessive JWT clock-skew leeway, and auth without an audit sink (preflight, not a full audit) |
-| Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`, startup calibration against a target hash duration (`PasswordHasher::calibrated`, bounded iterations); `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `Rbac` + `AuthUser`/`OptionalAuthUser` extractors with explicit role/scope/permission/ownership helpers; rotating refresh tokens with atomic consume, family revocation on reuse, and optional linked-session revocation (rotation retires the previous session; reuse revokes every linked session); structured `AuditSink` hooks for auth success/failure/CSRF events; optional `oidc` feature: OpenID Connect Authorization Code + PKCE (S256) with discovery, `SafeHttpClient`-fetched JWKS/token endpoint, state/nonce/azp/at_hash checks, and JWKS rotation retry; MFA helpers: RFC 6238 TOTP enrollment/verification with replay-step tracking, skewed-window config, `generate_totp`, 96-bit one-time recovery codes with constant-time hash lookup, `MfaChallengeManager` single-use hashed challenges, `TotpSecretCipher` XChaCha20-Poly1305 at-rest encryption with subject-bound AAD, and `RecentAuth` per-session freshness windows (5-minute password + MFA re-confirmation required for sensitive admin/MFA-enrollment actions in `examples/secure-api`, with an admin SPA confirm-and-retry dialog); `FileAuditSink` durable HMAC-SHA256-chained JSON Lines audit file with verification, 0600 creation, fail-closed writes, and redacted `Secret` key; optional `redis-auth` feature: `RedisSessionStore`, `RedisRefreshTokenStore`, and `RedisApiKeyStore` (hashed records, atomic Lua touch/consume/revoke/family-session operations for multi-instance deployments); optional `postgres-auth` feature: SeaORM-backed `PostgresSessionStore`, `PostgresRefreshTokenStore`, `PostgresApiKeyStore` reusing `sefir-data`'s SeaORM connection with embedded schema (`ensure_auth_schema`/`AUTH_SCHEMA_SQL`) and conditional-update atomicity; store `purge_expired[_at]` cleanup methods; async `RecentAuthStore`/`LoginThrottle` traits (implemented by `RecentAuth`/`LoginLimiter` and Redis `RedisRecentAuth`/`RedisLoginLimiter`); `LoginLimiter`: hashed per-account failure lockout with bounded table |
+| Secrets & production preflight | `Secret<T>` redacts `Debug`/`Display`/`Serialize` and zeroizes on drop; `redact_config_json` recursively redacts sensitive keys for diagnostics; `App::validate_production()` refuses an empty host allowlist, disabled timeout, missing global rate limit, disabled CSP/nosniff/HSTS, missing HTTPS detection (`assume_https`/`trusted_proxies`), enabled interactive docs or unprotected MCP, local-development session cookies, disabled JWT `typ` checks, excessive JWT clock-skew leeway, auth without an audit sink, enabled `DebugSettings` flags, exposed readiness details, and non-HTTPS OTLP endpoints (preflight, not a full audit) |
+| Auth (`sefir-auth`, default feature `auth`) | Argon2id hashing enforcing OWASP-minimum parameters, dummy verification for unknown users, `needs_rehash`, startup calibration against a target hash duration (`PasswordHasher::calibrated`, bounded iterations); `JwtVerifier`/`JwtIssuer` with asymmetric algorithms only (RS/PS/ES/EdDSA), pinned algorithms, required `kid`/`typ`, claim validation with leeway, embedded-key header rejection, atomic JWKS refresh; opaque sessions with hashed tokens, `__Host-` secure cookie defaults, sliding idle + absolute expiry, revocation, and per-session CSRF synchronizer tokens required on unsafe methods; hashed, scoped, expiring, revocable API keys; `Rbac` + `AuthUser`/`OptionalAuthUser` extractors with explicit role/scope/permission/ownership helpers; rotating refresh tokens with atomic consume, family revocation on reuse, and optional linked-session revocation (rotation retires the previous session; reuse revokes every linked session); structured `AuditSink` hooks for auth success/failure/CSRF events; optional `oidc` feature: OpenID Connect Authorization Code + PKCE (S256) with discovery, `SafeHttpClient`-fetched JWKS/token endpoint, state/nonce/azp/at_hash checks, JWKS rotation retry, `parse_oidc_callback`/`OidcTransactionStore`/`MemoryOidcTransactionStore` and single-use `complete_callback` error handling; RSA/EC/EdDSA fixture and discovery-error/clock-skew tests (provider refresh tokens/back-channel logout explicitly out of scope per ADR-0026); MFA helpers: RFC 6238 TOTP enrollment/verification with replay-step tracking, skewed-window config, `generate_totp`, 96-bit one-time recovery codes with constant-time hash lookup, `MfaFactorService`/`MfaFactorStore` (memory/PostgreSQL stored sealed secrets, replay-safe TOTP/recovery verification), `MfaChallengeManager` single-use hashed challenges, `TotpSecretCipher` XChaCha20-Poly1305 at-rest encryption with subject-bound AAD, `SecretKeyProvider`/`InMemoryKeyProvider`/`FileSecretKeyProvider` and `VersionedTotpCipher` (`v2:` key-versioned ciphertexts, legacy `v1:` reads, `reencrypt` key-rotation migration), and `RecentAuth` per-session freshness windows (5-minute password + MFA re-confirmation required for sensitive admin/MFA-enrollment actions in `examples/secure-api`, with an admin SPA confirm-and-retry dialog); `FileAuditSink` durable HMAC-SHA256-chained JSON Lines audit file with verification, 0600 creation, fail-closed writes, redacted `Secret` key, and atomic `rotate_key` re-signing; bounded `BatchedAuditSink`/`AuditBatchWorker` batching with fallback and optional `audit-forward` `HttpAuditForwarder`; optional `redis-auth` feature: `RedisSessionStore`, `RedisRefreshTokenStore`, `RedisApiKeyStore`, `RedisMfaChallengeStore`, `RedisRecentAuth`, and `RedisLoginLimiter` (hashed records, atomic Lua touch/consume/revoke/family-session/MFA operations, Redis-time lockout, prefix-scoped keys for multi-instance deployments); optional `postgres-auth` feature: SeaORM-backed `PostgresSessionStore`, `PostgresRefreshTokenStore`, `PostgresApiKeyStore`, `PostgresMfaChallengeStore`, `PostgresRecentAuth`, and `PostgresLoginLimiter` reusing `sefir-data`'s SeaORM connection with embedded schema (`ensure_auth_schema`/`AUTH_SCHEMA_SQL`, advisory-locked schema creation) and atomic conditional-update/delete-returning/advisory-lock operations; store `purge_expired[_at]` cleanup methods; async `RecentAuthStore`/`LoginThrottle`/`MfaChallengeStore` traits and `MfaChallengeService` (implemented by memory helpers plus Redis/PostgreSQL stores); `LoginLimiter`: hashed per-account failure lockout with bounded table |
 | Operations | Structured request tracing via `tracing`, fresh `x-request-id` on every response, security headers on framework errors and caught panics, graceful shutdown on `Ctrl+C`/`SIGTERM`, `App::serve_listener` for ephemeral-port tests |
-| Data (`sefir-data`, feature `data`) | SeaORM `Database` wrapping `DatabaseConnection` (PostgreSQL backend; `sea_orm` re-exported), `DatabaseConfig` pool/logging settings, advisory-locked async SQL migration runner with checksum tracking and single-transaction pending migrations, `Tx` per-request transaction extractor (commit explicit, rollback on drop), cursor pagination (`PageQuery`, `Cursor`, `Page<T>`), idempotency-key middleware with fingerprint/credential scoping, entry/byte budgets, and pluggable `IdempotencyStore` (`App::idempotency(...)`), and `ETag`/`Preconditions` (`If-Match`/`If-None-Match`) helpers |
-| Observability (`sefir-observe`, feature `observe`) | `App::observe(ObserveConfig::new())` mounts `GET /metrics` (Prometheus text: request counts, in-flight gauge, latency histogram, custom counters/gauges), `GET /healthz` liveness, and `GET /readyz` readiness with pluggable async `HealthCheck`s returning `503` status/per-check results when unhealthy (failure details are logged server-side and omitted unless `expose_check_details(true)` is explicitly enabled) |
+| Data (`sefir-data`, feature `data`) | SeaORM `Database` wrapping `DatabaseConnection` (PostgreSQL backend; `sea_orm` re-exported), `DatabaseConfig` pool/logging settings, advisory-locked async SQL migration runner with checksum tracking and single-transaction pending migrations, `Tx` per-request transaction extractor (commit explicit, rollback on drop), cursor pagination (`PageQuery`, `Cursor`, `Page<T>`), idempotency-key middleware with fingerprint/credential scoping, entry/byte budgets, and pluggable `IdempotencyStore` (`MemoryIdempotencyStore`, `PostgresIdempotencyStore`, and `RedisIdempotencyStore` behind `redis-data`; `App::idempotency(...)`), and `ETag`/`Preconditions` (`If-Match`/`If-None-Match`) helpers |
+| Observability (`sefir-observe`, feature `observe`, optional `otel`) | `App::observe(ObserveConfig::new())` mounts `GET /metrics` (Prometheus text: request counts, in-flight gauge, latency histogram, custom counters/gauges with a 10,000-series cardinality cap and dropped counter), `GET /healthz` liveness, and `GET /readyz` readiness with pluggable async `HealthCheck`s returning `503` status/per-check results when unhealthy (failure details are logged server-side and omitted unless `expose_check_details(true)` is explicitly enabled). Optional `otel` feature adds OTLP/HTTP JSON metrics and trace export (`OtelConfig`/`OtelExporter` to `/v1/metrics` and `/v1/traces`), W3C `traceparent` propagation/response headers, `OtelTraceBuffer`, and mock-collector tests |
 | CLI (`sefir-cli`, binary `sefir`) | `new` (`minimal`/`rest`/`production` templates, optional `--sefir-path`), `dev`, `routes` (source scanning, table/JSON), `openapi` (fetch/pretty-print), `doctor`, `keygen` |
 | Testing | In-memory `sefir::test::TestClient` that runs the full router, middleware, docs, and Problem Details without binding a socket; `trybuild` compile-fail tests for macro diagnostics |
-| Features | `openapi` (default), `docs` (default, requires `openapi`), `auth` (default), and optional `client` (SSRF-safe outbound HTTP), `oidc`, `mcp` (read-only MCP endpoint), `data`, `observe`, `redis` (shared rate limiter), `redis-auth` (Redis auth stores), and `postgres-auth` (PostgreSQL/SeaORM auth stores). Building with `default-features = false` drops non-default dependencies, and without `openapi` route handlers may use DTOs that only derive `Deserialize` |
-| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), `examples/secure-api` (login with per-account lockout, MFA ceremony, sessions, CSRF, refresh rotation + linked-session revocation, admin APIs/API keys, RBAC, ownership, audit log, rate limiting, an embedded Vite/React/Tailwind/shadcn-style admin panel template at `/admin`, and a read-only `/mcp` endpoint) with end-to-end tests, browser smoke script, and curl walkthrough, plus `examples/production` (PostgreSQL/SeaORM durable session/refresh/API-key stores, HMAC-chained audit file, scheduled expired-record cleanup, optional Redis rate limiter, security preflight, metrics/health, Docker Compose) |
+| Features | `openapi` (default), `docs` (default, requires `openapi`), `auth` (default), and optional `client` (SSRF-safe outbound HTTP), `oidc`, `mcp` (read-only MCP endpoint), `data`, `observe`, `otel` (OTLP export/trace propagation), `redis` (shared rate limiter), `redis-auth` (Redis auth stores), `redis-data` (Redis shared idempotency store), `audit-forward` (HTTP batched audit forwarding), and `postgres-auth` (PostgreSQL/SeaORM auth stores). Building with `default-features = false` drops non-default dependencies, and without `openapi` route handlers may use DTOs that only derive `Deserialize` |
+| Examples | `examples/hello` and `examples/todo` (core CRUD/validation/OpenAPI/docs), `examples/secure-api` (login with per-account lockout, MFA ceremony, sessions, CSRF, refresh rotation + linked-session revocation, admin APIs/API keys, RBAC, ownership, audit log, rate limiting, an embedded bilingual (English/Turkish) Vite/React/Tailwind/shadcn-style admin panel template at `/admin` with recent-auth-gated user CRUD dialogs and paginated admin APIs, a read-only `/mcp` endpoint, and optional `REDIS_URL`/`app_with_redis` shared auth stores) with end-to-end tests, browser smoke script, and curl walkthrough, plus `examples/production` (PostgreSQL/SeaORM durable session/refresh/API-key/MFA-challenge stores, shared recent-auth and login throttle via Redis when `REDIS_URL` is set or PostgreSQL otherwise, HMAC-chained audit file, scheduled expired-record cleanup, optional Redis rate limiter, security preflight, metrics/health, Docker Compose) |
 | Hardening groundwork | Fuzz target sources in `fuzz/`, Criterion in-memory baseline in `docs/benchmarks/v0.1-in-memory.md`, release checklist in `docs/release-checklist.md` |
 
 ### Cargo features
@@ -192,6 +192,9 @@ sefir = { version = "0.1", features = ["redis"] }
 
 # Add Redis-backed session/refresh/API-key stores (requires auth):
 sefir = { version = "0.1", features = ["redis-auth"] }
+
+# Add a Redis-backed shared idempotency store (requires data):
+sefir = { version = "0.1", features = ["redis-data"] }
 
 # Add PostgreSQL/SeaORM-backed session/refresh/API-key stores (requires auth):
 sefir = { version = "0.1", features = ["postgres-auth"] }
@@ -255,22 +258,38 @@ Streamable HTTP client (Claude Code, Cursor, Codex, ...) at that URL; a generic
   `WWW-Authenticate: Bearer`. Configure the same header in your MCP client.
   `Debug` redacts the token. The MCP smoke test against `secure-api` uses no
   token for easy local use.
+- **Built-in RBAC authorizer:** with the `auth` feature enabled by default,
+  `McpRbacAuthorizer::new(auth_service, rbac)` authenticates API keys, JWTs, or
+  session cookies via `AuthService` and requires `mcp:access` plus explicit
+  per-operation permissions (`mcp:tools:list`, `mcp:tool:<name>`,
+  `mcp:resources:list`, `mcp:resource:<uri>`, `mcp:prompts:list`,
+  `mcp:prompt:<name>`, and `mcp:routes:hidden` when hidden-route metadata is
+  enabled). Credential scopes matching a permission also count. Override any
+  target with `tool_permission` / `resource_permission` / `prompt_permission`;
+  decisions emit `mcp_access_allowed` / `mcp_access_denied` audit events.
+  Cookie-authenticated POSTs still require `X-CSRF-Token`.
 - **Custom authorizer hook:** implement `McpAuthorizer` (async
-  `authorize(&HeaderMap)`) and pass it with `McpConfig::new().authorizer(...)`
-  to enforce application identity/RBAC policy (sessions, JWTs, API keys, or
-  per-tool checks) before JSON-RPC dispatch. Rejected requests return the
-  returned `ApiError` with `Cache-Control: no-store`; this hook runs after the
-  optional static bearer-token check and still leaves `list_routes` hidden-route
-  policy under the application's control.
-- **Safety:** the endpoint is read-only metadata. It never executes handlers,
-  never reads application state, and returns no secrets. Hidden routes are
-  excluded from `list_routes` unless requested. It is meant for local
-  development or an internally protected deployment:
-  `App::validate_production()` flags `.mcp(...)` unless
+  `authorize(&HeaderMap, &McpOperation<'_>)`) and pass it with
+  `McpConfig::new().authorizer(...)` to enforce application policy before
+  JSON-RPC dispatch. Rejected requests return the returned `ApiError` with
+  `Cache-Control: no-store`; static bearer-token checks still run first.
+- **Hidden-route policy:** routes marked `hidden` are denied by default:
+  `list_routes(include_hidden=true)` returns a tool error, `get_route` treats
+  the route as absent, and `sefir://routes` filters it out. Set
+  `McpConfig::allow_hidden_routes(true)` only with a distinct
+  `mcp:routes:hidden` permission (or custom authorizer policy).
+- **Safety and client compatibility:** the endpoint is read-only metadata. It
+  never executes handlers, never reads application state, and returns no
+  secrets. It is meant for local development or an internally protected
+  deployment: `App::validate_production()` flags `.mcp(...)` unless
   `McpConfig::allow_in_production(true)` is set explicitly (pair it with edge
   auth, network policy, or a separate internal listener). Standard security
-  middleware limits still apply. See
-  [ADR-0013](docs/adr/0013-mcp-endpoint.md).
+  middleware limits (including body limits, timeouts, rate limiting, and
+  Problem Details `413`) still apply; deeply nested JSON is rejected by the
+  parser recursion limit. See
+  [ADR-0013](docs/adr/0013-mcp-endpoint.md),
+  [ADR-0023](docs/adr/0023-mcp-rbac-and-hidden-route-policy.md), and the
+  [MCP client compatibility matrix](docs/mcp-client-compatibility.md).
 
 ### Rust development MCP server (`rust-mcp-server`)
 
@@ -367,14 +386,12 @@ return another status (such as `204 No Content`) keep their own status.
 
 These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 
-- Remaining v0.2 work: disk-spooled/streaming upload processing (bounded
-  in-memory `Multipart` extraction and limits are implemented), ZAP baseline,
-  scheduled fuzz evidence, and a more complete fail-closed production profile
-  (the preflight checks host allowlist, timeout, rate limit, CSP/nosniff/HSTS,
-  HTTPS detection, docs/MCP, auth session/JWT/audit settings, but not arbitrary
-  config secrets or debug settings yet). Request decompression is not
-  implemented, so there is no compressed-body path yet. The Redis rate limiter has unit tests and an
-  opt-in live integration test (`REDIS_URL`) run in CI.
+- Remaining v0.2 work: ZAP baseline, scheduled fuzz evidence, and load/soak
+  evidence. Production preflight covers security, auth sessions/JWT/audit,
+  docs/MCP, `DebugSettings`, readiness-detail exposure, and OTLP endpoint TLS;
+  request decompression is intentionally not implemented and non-identity
+  `Content-Encoding` requests are rejected with `415`. The Redis rate limiter
+  has unit tests and an opt-in live integration test (`REDIS_URL`) run in CI.
 - Remaining `sefir-auth` work (v0.3): a built-in MFA login helper beyond the
   `secure-api` example (durable KMS/secret-manager key lifecycle and rotation
   for `TotpSecretCipher`, shared recent-auth storage for multiple instances),

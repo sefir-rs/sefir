@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "../../lib/utils";
+import { useI18n } from "../../lib/i18n";
 
 // Radix's modal mode injects an inline <style> element for scroll locking,
 // which a strict `style-src 'self'` CSP rightly blocks. We use non-modal Radix
@@ -58,6 +59,7 @@ export function DialogContent({
   onKeyDown,
   ...props
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
+  const { t } = useI18n();
   const contentRef = React.useRef<HTMLDivElement>(null);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -100,7 +102,7 @@ export function DialogContent({
         {children}
         <DialogPrimitive.Close
           className="absolute right-4 top-4 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label="Close dialog"
+          aria-label={t("Close dialog")}
         >
           <X className="size-4" />
         </DialogPrimitive.Close>

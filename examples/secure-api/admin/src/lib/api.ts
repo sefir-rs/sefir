@@ -8,11 +8,14 @@ import type {
   AuditEvent,
   AuditFilters,
   CreateApiKeyInput,
+  CreateUserInput,
   CreatedApiKey,
   LoginResponse,
   Me,
   ReauthResponse,
+  UpdateUserInput,
 } from "../types";
+import { getActiveLocale, translate } from "./i18n";
 
 const CSRF_STORAGE_KEY = "sefir.admin.csrf";
 
@@ -62,7 +65,9 @@ function notifyUnauthorized() {
 
 async function parseError(response: Response): Promise<ApiError> {
   let code = "request_failed";
-  let detail = `Request failed with status ${response.status}.`;
+  let detail = translate(getActiveLocale(), "Request failed with status {status}.", {
+    status: response.status,
+  });
   try {
     const body = (await response.json()) as {
       code?: string;
@@ -110,7 +115,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw new ApiError(
       0,
       "network_error",
-      "Could not reach the API server. Check that the Sefir example is running.",
+      translate(
+        getActiveLocale(),
+        "Could not reach the API server. Check that the Sefir example is running.",
+      ),
     );
   }
 
@@ -139,7 +147,7 @@ export function errorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
   }
-  return "Something went wrong.";
+  return translate(getActiveLocale(), "Something went wrong.");
 }
 
 export function hasStoredSession(): boolean {
@@ -210,6 +218,29 @@ export async function fetchSummary(): Promise<AdminSummary> {
 
 export async function fetchUsers(): Promise<AdminUser[]> {
   return request<AdminUser[]>("/admin/users");
+}
+
+export async function createUser(input: CreateUserInput): Promise<AdminUser> {
+  return request<AdminUser>("/admin/users", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export async function updateUser(
+  username: string,
+  input: UpdateUserInput,
+): Promise<AdminUser> {
+  return request<AdminUser>(`/admin/users/${encodeURIComponent(username)}`, {
+    method: "PATCH",
+    body: input,
+  });
+}
+
+export async function deleteUser(username: string): Promise<AdminActionResponse> {
+  return request<AdminActionResponse>(`/admin/users/${encodeURIComponent(username)}`, {
+    method: "DELETE",
+  });
 }
 
 export async function fetchSessions(): Promise<AdminSession[]> {

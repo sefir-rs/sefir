@@ -1,5 +1,6 @@
 import { Loader2 } from "lucide-react";
 
+import { useI18n } from "../lib/i18n";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -27,12 +28,13 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
-  confirmLabel = "Confirm",
-  cancelLabel = "Cancel",
+  confirmLabel,
+  cancelLabel,
   destructive = true,
   loading = false,
   onConfirm,
 }: ConfirmDialogProps) {
+  const { t } = useI18n();
   return (
     <Dialog open={open} onOpenChange={(next) => (!loading ? onOpenChange(next) : undefined)}>
       <DialogContent className="max-w-md">
@@ -46,7 +48,7 @@ export function ConfirmDialog({
             disabled={loading}
             onClick={() => onOpenChange(false)}
           >
-            {cancelLabel}
+            {cancelLabel ?? t("Cancel")}
           </Button>
           <Button
             variant={destructive ? "destructive" : "default"}
@@ -54,7 +56,7 @@ export function ConfirmDialog({
             onClick={onConfirm}
           >
             {loading ? <Loader2 className="animate-spin" /> : null}
-            {confirmLabel}
+            {confirmLabel ?? t("Confirm")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -186,14 +186,13 @@ async fn initialize_tools_resources_and_prompts_expose_route_metadata() {
             .contains("\"path\": \"/items\"")
     );
 
-    let all = call_tool(&client, "list_routes", json!({ "include_hidden": true })).await;
-    assert_eq!(all["structuredContent"]["count"], 3);
+    let denied_hidden = call_tool(&client, "list_routes", json!({ "include_hidden": true })).await;
+    assert_eq!(denied_hidden["isError"], true);
     assert!(
-        all["structuredContent"]["routes"]
-            .as_array()
-            .expect("routes")
-            .iter()
-            .any(|route| route["path"] == "/hidden" && route["hidden"] == true)
+        denied_hidden["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("disabled by server policy")
     );
 
     let tagged = call_tool(&client, "list_routes", json!({ "tag": "ITEMS" })).await;
@@ -201,13 +200,19 @@ async fn initialize_tools_resources_and_prompts_expose_route_metadata() {
     let only_get = call_tool(&client, "list_routes", json!({ "method": "get" })).await;
     assert_eq!(only_get["structuredContent"]["count"], 1);
     assert_eq!(only_get["structuredContent"]["routes"][0]["path"], "/items");
-    let hidden_get = call_tool(
+    let hidden_lookup = call_tool(
         &client,
-        "list_routes",
-        json!({ "method": "GET", "include_hidden": true }),
+        "get_route",
+        json!({ "method": "GET", "path": "/hidden" }),
     )
     .await;
-    assert_eq!(hidden_get["structuredContent"]["count"], 2);
+    assert_eq!(hidden_lookup["isError"], true);
+    assert!(
+        hidden_lookup["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("not found")
+    );
 
     // get_route returns parameters, body/response schemas, limit, and tags.
     let detail = call_tool(
@@ -276,6 +281,7 @@ async fn initialize_tools_resources_and_prompts_expose_route_metadata() {
     assert_eq!(info["name"], "sefir");
     assert_eq!(info["mcp"]["endpoint"], "/mcp");
     assert_eq!(info["mcp"]["readOnly"], true);
+    assert_eq!(info["mcp"]["allowHiddenRoutes"], false);
     assert_eq!(info["registeredRoutes"], 3);
     let features: Vec<&str> = info["features"]
         .as_array()
@@ -310,7 +316,7 @@ async fn initialize_tools_resources_and_prompts_expose_route_metadata() {
     let text = routes_resource["result"]["contents"][0]["text"]
         .as_str()
         .expect("text");
-    assert!(text.contains("\"/hidden\""));
+    assert!(!text.contains("\"/hidden\""));
     assert!(text.contains("\"/items\""));
     let framework_resource = rpc(
         &client,
@@ -480,7 +486,11 @@ async fn custom_authorizer_guards_mcp_requests() {
 
     #[async_trait::async_trait]
     impl McpAuthorizer for HeaderGate {
-        async fn authorize(&self, headers: &http::HeaderMap) -> Result<(), ApiError> {
+        async fn authorize(
+            &self,
+            headers: &http::HeaderMap,
+            _operation: &McpOperation<'_>,
+        ) -> Result<(), ApiError> {
             if headers
                 .get("x-mcp-key")
                 .and_then(|value| value.to_str().ok())
@@ -588,4 +598,254 @@ async fn config_custom_path_negotiation_instructions_and_production_preflight() 
             .and_then(|config| config.try_bearer_token("token"))
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn hidden_routes_policy_controls_tools_and_resources() {
+    let client = TestClient::new(
+        App::new()
+            .routes(routes![list_items, create_item, hidden_route])
+            .openapi("MCP Hidden Test API", "1.0.0")
+            .mcp(
+                McpConfig::new()
+                    .server_name("Sefir Hidden Test")
+                    .allow_hidden_routes(true),
+            ),
+    );
+    let listed = call_tool(&client, "list_routes", json!({ "include_hidden": true })).await;
+    assert_eq!(listed["isError"], false);
+    assert_eq!(listed["structuredContent"]["count"], 3);
+    assert!(
+        listed["structuredContent"]["routes"]
+            .as_array()
+            .expect("routes")
+            .iter()
+            .any(|route| route["path"] == "/hidden" && route["hidden"] == true)
+    );
+    let detail = call_tool(
+        &client,
+        "get_route",
+        json!({ "method": "GET", "path": "/hidden" }),
+    )
+    .await;
+    assert_eq!(detail["isError"], false);
+    assert_eq!(detail["structuredContent"]["hidden"], true);
+    let resource = rpc(
+        &client,
+        "resources/read",
+        json!({ "uri": "sefir://routes" }),
+    )
+    .await
+    .json::<Value>();
+    let text = resource["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("\"/hidden\""));
+    let info = call_tool(&client, "framework_info", json!({})).await;
+    assert_eq!(info["structuredContent"]["mcp"]["allowHiddenRoutes"], true);
+}
+
+#[tokio::test]
+async fn authorizer_receives_parsed_operation_details() {
+    use std::sync::{Arc, Mutex};
+
+    type RecordedOperation = (String, Option<String>, bool, bool);
+    type Recorded = Arc<Mutex<Vec<RecordedOperation>>>;
+
+    #[derive(Clone, Default)]
+    struct Recorder(Recorded);
+
+    #[async_trait::async_trait]
+    impl McpAuthorizer for Recorder {
+        async fn authorize(
+            &self,
+            _headers: &http::HeaderMap,
+            operation: &McpOperation<'_>,
+        ) -> Result<(), ApiError> {
+            self.0.lock().expect("lock").push((
+                operation.method.to_owned(),
+                operation.tool.or(operation.resource).map(str::to_owned),
+                operation.include_hidden,
+                operation.notification,
+            ));
+            Ok(())
+        }
+    }
+
+    let recorder = Recorder::default();
+    let client = TestClient::new(
+        App::new()
+            .routes(routes![list_items, hidden_route])
+            .openapi("MCP Operation Test API", "1.0.0")
+            .mcp(
+                McpConfig::new()
+                    .allow_hidden_routes(true)
+                    .authorizer(recorder.clone()),
+            ),
+    );
+    let _ = call_tool(&client, "list_routes", json!({ "include_hidden": true })).await;
+    let _ = rpc(
+        &client,
+        "resources/read",
+        json!({ "uri": "sefir://routes" }),
+    )
+    .await;
+    let notification = client
+        .post("/mcp")
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .send()
+        .await;
+    assert_eq!(notification.status(), 202);
+    let recorded = recorder.0.lock().expect("lock").clone();
+    assert_eq!(
+        recorded,
+        vec![
+            (
+                "tools/call".to_owned(),
+                Some("list_routes".to_owned()),
+                true,
+                false
+            ),
+            (
+                "resources/read".to_owned(),
+                Some("sefir://routes".to_owned()),
+                true,
+                false
+            ),
+            ("notifications/initialized".to_owned(), None, false, true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn mcp_json_depth_and_body_size_are_bounded() {
+    let client = TestClient::new(app());
+    let deep = format!("{}1{}", "[".repeat(512), "]".repeat(512));
+    let nested = client
+        .post("/mcp")
+        .header("content-type", "application/json")
+        .body(deep)
+        .send()
+        .await;
+    assert_eq!(nested.status(), 400, "body: {}", nested.text());
+    let nested_body = nested.json::<Value>();
+    assert_eq!(nested_body["jsonrpc"], "2.0");
+    assert_eq!(nested_body["error"]["code"], -32700);
+
+    let mut huge = br#"{"jsonrpc":"2.0","id":1,"method":"ping","pad":""#.to_vec();
+    huge.resize(2 * 1024 * 1024 + 64, b'a');
+    huge.extend_from_slice(br#""}"#);
+    let oversized = client
+        .post("/mcp")
+        .header("content-type", "application/json")
+        .body(huge)
+        .send()
+        .await;
+    assert_eq!(oversized.status(), 413, "body: {}", oversized.text());
+    assert_eq!(oversized.json::<Value>()["code"], "payload_too_large");
+}
+
+#[tokio::test]
+async fn mcp_uses_the_application_rate_limiter() {
+    let client = TestClient::new(
+        App::new()
+            .security(
+                Security::new().rate_limit(RateLimit::new(2, std::time::Duration::from_secs(60))),
+            )
+            .routes(routes![list_items])
+            .mcp(McpConfig::new()),
+    );
+    let peer = "203.0.113.20:40000".parse().expect("peer");
+    for _ in 0..2 {
+        let response = client
+            .post("/mcp")
+            .peer_addr(peer)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+            .send()
+            .await;
+        assert_eq!(response.status(), 200, "{}", response.text());
+    }
+    let limited = client
+        .post("/mcp")
+        .peer_addr(peer)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .send()
+        .await;
+    assert_eq!(limited.status(), 429, "{}", limited.text());
+    assert_eq!(limited.json::<Value>()["code"], "rate_limited");
+    assert!(limited.header("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn mcp_streamable_http_handshake_matches_client_flows() {
+    let client = TestClient::new(app());
+    let accept = "application/json, text/event-stream";
+    let init = client
+        .post("/mcp")
+        .header("accept", accept)
+        .header("content-type", "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "compat-smoke", "version": "1.0" }
+            }
+        }))
+        .send()
+        .await;
+    assert_eq!(init.status(), 200, "{}", init.text());
+    assert_eq!(init.header("content-type"), Some("application/json"));
+    assert_eq!(init.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        init.json::<Value>()["result"]["protocolVersion"],
+        "2025-06-18"
+    );
+
+    let initialized = client
+        .post("/mcp")
+        .header("accept", accept)
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .send()
+        .await;
+    assert_eq!(initialized.status(), 202);
+    assert!(initialized.bytes().is_empty());
+
+    let listed = client
+        .post("/mcp")
+        .header("accept", accept)
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+        .send()
+        .await;
+    assert_eq!(listed.status(), 200, "{}", listed.text());
+    let listed_body = listed.json::<Value>();
+    let names: Vec<&str> = listed_body["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"list_routes"));
+
+    let called = client
+        .post("/mcp")
+        .header("accept", accept)
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": "call-1",
+            "method": "tools/call",
+            "params": { "name": "framework_info", "arguments": {} }
+        }))
+        .send()
+        .await;
+    assert_eq!(called.status(), 200, "{}", called.text());
+    let body = called.json::<Value>();
+    assert_eq!(body["id"], "call-1");
+    assert_eq!(body["result"]["isError"], false);
+    assert_eq!(body["result"]["structuredContent"]["name"], "sefir");
 }

@@ -203,6 +203,143 @@ impl FileAuditSink {
         verify_file_inner(path.as_ref(), key_bytes)
     }
 
+    /// Re-signs an existing audit file under `new_key` with an atomic
+    /// temp-file-and-rename rewrite.
+    ///
+    /// The old chain is fully verified with `old_key` before any output is
+    /// produced; every record keeps its sequence number and event payload and
+    /// gets recomputed `prev_hmac`/`hmac` values under `new_key`. On any error
+    /// the original file is left untouched and the temporary file is removed.
+    ///
+    /// Stop writers (or rotate during a maintenance window) before calling
+    /// this: a writer appending with the old key after verification would not
+    /// be part of the rewritten chain. Open sinks must be reopened with
+    /// `new_key` after rotation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] for a short key and [`AuthError::Store`]
+    /// when the file is missing, fails old-chain verification, or cannot be
+    /// rewritten/renamed.
+    pub fn rotate_key(
+        path: impl AsRef<Path>,
+        old_key: &Secret<String>,
+        new_key: &Secret<String>,
+    ) -> Result<AuditFileReport, AuthError> {
+        let path = path.as_ref();
+        let old_bytes = old_key.expose_secret().as_bytes();
+        let new_bytes = new_key.expose_secret().as_bytes();
+        if old_bytes.len() < MIN_KEY_BYTES || new_bytes.len() < MIN_KEY_BYTES {
+            return Err(AuthError::Config(format!(
+                "audit HMAC key must be at least {MIN_KEY_BYTES} bytes"
+            )));
+        }
+
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("audit.jsonl");
+        let temp_path = parent.join(format!(".{file_name}.rotate-{}", random_token(8)?));
+        let result = (|| -> Result<AuditFileReport, AuthError> {
+            let source = File::open(path)
+                .map_err(|error| AuthError::Store(format!("could not open audit file: {error}")))?;
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut output = options.open(&temp_path).map_err(|error| {
+                AuthError::Store(format!("could not create rotated audit file: {error}"))
+            })?;
+
+            let mut expected_seq: u64 = 1;
+            let mut old_prev = GENESIS_CHAIN.to_owned();
+            let mut new_prev = GENESIS_CHAIN.to_owned();
+            let mut records: u64 = 0;
+            let mut last_seq = None;
+            let mut last_hmac = None;
+            let reader = BufReader::new(source);
+            for (index, line) in reader.lines().enumerate() {
+                let line_number = index + 1;
+                let line = line.map_err(|error| {
+                    AuthError::Store(format!(
+                        "audit file read failed at line {line_number}: {error}"
+                    ))
+                })?;
+                if line.trim().is_empty() {
+                    return Err(AuthError::Store(format!(
+                        "audit file integrity check failed at line {line_number}"
+                    )));
+                }
+                let parsed: AuditLine = serde_json::from_str(&line).map_err(|_| {
+                    AuthError::Store(format!(
+                        "audit file integrity check failed at line {line_number}"
+                    ))
+                })?;
+                let expected_old =
+                    compute_hmac(old_bytes, parsed.seq, &parsed.prev_hmac, &parsed.event).map_err(
+                        |_| {
+                            AuthError::Store(format!(
+                                "audit file integrity check failed at line {line_number}"
+                            ))
+                        },
+                    )?;
+                let old_ok = bool::from(expected_old.as_bytes().ct_eq(parsed.hmac.as_bytes()));
+                if parsed.seq != expected_seq || parsed.prev_hmac != old_prev || !old_ok {
+                    return Err(AuthError::Store(format!(
+                        "audit file integrity check failed at line {line_number}"
+                    )));
+                }
+                let new_hmac = compute_hmac(new_bytes, parsed.seq, &new_prev, &parsed.event)?;
+                let rotated = AuditLine {
+                    seq: parsed.seq,
+                    event: parsed.event,
+                    prev_hmac: new_prev.clone(),
+                    hmac: new_hmac.clone(),
+                };
+                let mut encoded = serde_json::to_vec(&rotated).map_err(|error| {
+                    AuthError::Store(format!("audit event could not be serialized: {error}"))
+                })?;
+                encoded.push(b'\n');
+                output.write_all(&encoded).map_err(|error| {
+                    AuthError::Store(format!("rotated audit file write failed: {error}"))
+                })?;
+                expected_seq = expected_seq.saturating_add(1);
+                old_prev = expected_old;
+                new_prev = new_hmac.clone();
+                records = records.saturating_add(1);
+                last_seq = Some(parsed.seq);
+                last_hmac = Some(new_hmac);
+            }
+            output.sync_data().map_err(|error| {
+                AuthError::Store(format!("rotated audit file sync failed: {error}"))
+            })?;
+            drop(output);
+            std::fs::rename(&temp_path, path).map_err(|error| {
+                AuthError::Store(format!("rotated audit file rename failed: {error}"))
+            })?;
+            if let Ok(directory) = File::open(parent) {
+                let _ = directory.sync_all();
+            }
+            Ok(AuditFileReport {
+                records,
+                last_seq,
+                last_hmac,
+            })
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        result
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.inner
             .state
@@ -479,6 +616,58 @@ mod tests {
         let report = FileAuditSink::verify_file(&path, &key).expect("verify");
         assert_eq!(report.records, 40);
         assert_eq!(report.last_seq, Some(40));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn key_rotation_resigns_chain_atomically_and_rejects_bad_old_key() {
+        let path = temp_path();
+        let old_key = FileAuditSink::generate_key().expect("old key");
+        let new_key = FileAuditSink::generate_key().expect("new key");
+        {
+            let sink = FileAuditSink::open(&path, old_key.clone()).expect("open");
+            sink.record(event(AuditAction::LoginSucceeded, "one"));
+            sink.record(event(AuditAction::LoginFailed, "two"));
+            sink.record(event(AuditAction::Logout, "three"));
+        }
+        let before = FileAuditSink::verify_file(&path, &old_key).expect("verify old");
+
+        // Wrong old key fails and leaves the file untouched.
+        let wrong = FileAuditSink::generate_key().expect("wrong key");
+        assert!(FileAuditSink::rotate_key(&path, &wrong, &new_key).is_err());
+        assert_eq!(
+            FileAuditSink::verify_file(&path, &old_key).expect("still old"),
+            before
+        );
+
+        let after = FileAuditSink::rotate_key(&path, &old_key, &new_key).expect("rotate");
+        assert_eq!(after.records, 3);
+        assert_eq!(after.last_seq, Some(3));
+        assert_ne!(after.last_hmac, before.last_hmac);
+        assert!(FileAuditSink::verify_file(&path, &old_key).is_err());
+        assert_eq!(
+            FileAuditSink::verify_file(&path, &new_key).expect("verify new"),
+            after
+        );
+        let contents = std::fs::read_to_string(&path).expect("read");
+        assert!(contents.contains("login_succeeded"));
+        assert!(contents.contains("\"reason\":\"two\""));
+        assert!(!contents.contains(&new_key.expose_secret().to_owned()));
+
+        // Appending with the new key continues the re-signed chain.
+        {
+            let sink = FileAuditSink::open(&path, new_key.clone()).expect("reopen new");
+            sink.record(event(AuditAction::RefreshRotated, "four"));
+        }
+        let appended = FileAuditSink::verify_file(&path, &new_key).expect("verify append");
+        assert_eq!(appended.records, 4);
+        assert_eq!(appended.last_seq, Some(4));
+
+        assert!(matches!(
+            FileAuditSink::rotate_key(&path, &new_key, &Secret::new("short".to_owned())),
+            Err(AuthError::Config(_))
+        ));
+        assert!(FileAuditSink::rotate_key(&path, &new_key, &new_key).is_ok());
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -1,0 +1,36 @@
+name: ZAP baseline (manual/scheduled)
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Start secure-api example
+        run: |
+          cargo run -p sefir-example-secure-api >/tmp/sefir-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/openapi.json >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/sefir-server.log
+          exit 1
+      - name: Run OWASP ZAP baseline
+        run: |
+          mkdir -p zap-out
+          docker run --rm --network host -v "$PWD/zap-out:/zap/wrk/:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://127.0.0.1:3000 -r zap-report.html -J zap-report.json -w zap-report.md -I
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-baseline-report
+          path: zap-out/

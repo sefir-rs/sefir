@@ -13,6 +13,8 @@ pub enum DataError {
     Migration(String),
     /// Invalid pool configuration or missing application state.
     Config(String),
+    /// Shared store backend failure (for example Redis or response encoding).
+    Store(String),
 }
 
 impl fmt::Display for DataError {
@@ -21,6 +23,7 @@ impl fmt::Display for DataError {
             Self::SeaOrm(error) => write!(f, "database error: {error}"),
             Self::Migration(message) => write!(f, "migration error: {message}"),
             Self::Config(message) => write!(f, "database configuration error: {message}"),
+            Self::Store(message) => write!(f, "data store error: {message}"),
         }
     }
 }
@@ -29,7 +32,7 @@ impl std::error::Error for DataError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::SeaOrm(error) => Some(error),
-            Self::Migration(_) | Self::Config(_) => None,
+            Self::Migration(_) | Self::Config(_) | Self::Store(_) => None,
         }
     }
 }

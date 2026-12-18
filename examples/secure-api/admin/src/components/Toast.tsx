@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "../lib/utils";
+import { useI18n } from "../lib/i18n";
 
 type ToastTone = "success" | "error" | "info" | "warning";
 
@@ -47,6 +48,7 @@ function ToastCard({
   item: ToastItem;
   onDismiss: (id: number) => void;
 }) {
+  const { t } = useI18n();
   const tone = item.tone ?? "info";
   const styles = toneStyles[tone];
 
@@ -76,7 +78,7 @@ function ToastCard({
         type="button"
         onClick={() => onDismiss(item.id)}
         className="-mr-1 -mt-0.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label="Dismiss notification"
+        aria-label={t("Dismiss notification")}
       >
         <X className="size-3.5" />
       </button>

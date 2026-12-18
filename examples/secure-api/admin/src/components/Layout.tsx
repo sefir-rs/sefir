@@ -18,7 +18,9 @@ import { initials } from "../lib/format";
 import { cn } from "../lib/utils";
 import type { Me, PageKey } from "../types";
 import { BrandMark } from "./Brand";
+import { LocaleToggle } from "./LocaleToggle";
 import { ThemeToggle } from "./ThemeProvider";
+import { useI18n } from "../lib/i18n";
 
 interface NavItem {
   key: PageKey;
@@ -48,6 +50,7 @@ function SidebarContent({
   onLogout: () => void;
   onClose?: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <>
       <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-sidebar-border px-5">
@@ -56,7 +59,7 @@ function SidebarContent({
           <div className="leading-tight">
             <p className="text-[15px] font-semibold tracking-tight text-white">Sefir</p>
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-sidebar-muted">
-              Admin Console
+              {t("Admin Console")}
             </p>
           </div>
         </div>
@@ -65,7 +68,7 @@ function SidebarContent({
             type="button"
             onClick={onClose}
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-sidebar-muted transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-primary"
-            aria-label="Close navigation"
+            aria-label={t("Close navigation")}
           >
             <X className="size-4" />
           </button>
@@ -75,19 +78,19 @@ function SidebarContent({
       <div className="px-4 pt-4">
         <div className="rounded-xl border border-white/8 bg-white/[0.045] px-3.5 py-3">
           <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-sidebar-muted">
-            Workspace
+            {t("Workspace")}
           </p>
-          <p className="mt-1 text-sm font-medium text-white">Secure API Demo</p>
+          <p className="mt-1 text-sm font-medium text-white">{t("Secure API Demo")}</p>
           <p className="mt-1.5 flex items-center gap-1.5 text-xs text-sidebar-muted">
             <span className="h-1.5 w-1.5 rounded-full bg-sidebar-primary shadow-[0_0_0_3px_rgba(127,224,184,0.14)]" />
-            Local development
+            {t("Local development")}
           </p>
         </div>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-5" aria-label="Admin navigation">
+      <nav className="flex-1 overflow-y-auto px-3 py-5" aria-label={t("Admin navigation")}>
         <p className="px-3 pb-2 font-mono text-[10px] uppercase tracking-[0.18em] text-sidebar-muted">
-          Manage
+          {t("Manage")}
         </p>
         <ul className="space-y-1">
           {NAV_ITEMS.map((item) => {
@@ -112,7 +115,7 @@ function SidebarContent({
                       active ? "text-sidebar-primary" : "text-sidebar-muted",
                     )}
                   />
-                  <span>{item.label}</span>
+                  <span>{t(item.label)}</span>
                   {active ? (
                     <span className="ml-auto h-1.5 w-1.5 rounded-full bg-sidebar-primary" />
                   ) : null}
@@ -123,7 +126,7 @@ function SidebarContent({
         </ul>
 
         <p className="mt-6 px-3 pb-2 font-mono text-[10px] uppercase tracking-[0.18em] text-sidebar-muted">
-          Resources
+          {t("Resources")}
         </p>
         <div className="space-y-1">
           <a
@@ -133,7 +136,7 @@ function SidebarContent({
             className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-muted transition-colors hover:bg-white/[0.055] hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-primary"
           >
             <BookOpen className="size-4 shrink-0" />
-            <span>API docs</span>
+            <span>{t("API docs")}</span>
             <ExternalLink className="ml-auto size-3.5 opacity-60" />
           </a>
           <a
@@ -143,7 +146,7 @@ function SidebarContent({
             className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-muted transition-colors hover:bg-white/[0.055] hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-primary"
           >
             <FileJson className="size-4 shrink-0" />
-            <span>OpenAPI schema</span>
+            <span>{t("OpenAPI schema")}</span>
             <ExternalLink className="ml-auto size-3.5 opacity-60" />
           </a>
         </div>
@@ -157,14 +160,14 @@ function SidebarContent({
           <div className="min-w-0 flex-1 leading-tight">
             <p className="truncate text-sm font-medium text-white">{user.subject}</p>
             <p className="truncate text-xs text-sidebar-muted">
-              {user.roles.length > 0 ? user.roles.join(", ") : "Signed in"}
+              {user.roles.length > 0 ? user.roles.join(", ") : t("Signed in")}
             </p>
           </div>
           <button
             type="button"
             onClick={onLogout}
-            title="Sign out"
-            aria-label="Sign out"
+            title={t("Sign out")}
+            aria-label={t("Sign out")}
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-sidebar-muted transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-primary"
           >
             <LogOut className="size-4" />
@@ -188,6 +191,7 @@ export function Layout({
   onLogout: () => void;
   children: React.ReactNode;
 }) {
+  const { t } = useI18n();
   const [mobileOpen, setMobileOpen] = React.useState(false);
 
   React.useEffect(() => {
@@ -225,7 +229,7 @@ export function Layout({
           <button
             type="button"
             className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
-            aria-label="Close navigation overlay"
+            aria-label={t("Close navigation overlay")}
             onClick={() => setMobileOpen(false)}
           />
           <aside className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-sidebar text-sidebar-foreground shadow-2xl">
@@ -249,24 +253,25 @@ export function Layout({
             type="button"
             onClick={() => setMobileOpen(true)}
             className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-foreground card-shadow lg:hidden"
-            aria-label="Open navigation"
+            aria-label={t("Open navigation")}
           >
             <Menu className="size-4" />
           </button>
 
           <div className="flex min-w-0 items-center gap-2 text-sm">
             <span className="hidden font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground sm:inline">
-              Admin
+              {t("Admin")}
             </span>
             <span className="hidden text-muted-foreground/50 sm:inline">/</span>
-            <span className="truncate font-medium text-foreground">{activeItem.label}</span>
+            <span className="truncate font-medium text-foreground">{t(activeItem.label)}</span>
           </div>
 
           <div className="ml-auto flex items-center gap-2 sm:gap-2.5">
             <span className="hidden items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground sm:inline-flex">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              Local demo
+              {t("Local demo")}
             </span>
+            <LocaleToggle />
             <ThemeToggle />
             <div className="ml-0.5 flex h-8 w-8 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary ring-1 ring-inset ring-primary/15 sm:hidden">
               {initials(user.subject)}

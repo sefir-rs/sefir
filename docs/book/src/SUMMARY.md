@@ -9,4 +9,6 @@
 - [Data layer](data.md)
 - [Observability](observe.md)
 - [CLI](cli.md)
+- [Security cookbook](cookbook.md)
+- [Migrating from FastAPI and Axum](migration.md)
 - [Deployment](deployment.md)

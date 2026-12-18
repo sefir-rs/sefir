@@ -264,7 +264,7 @@ impl RouteSpec {
     /// Documents a required `multipart/form-data` request body.
     ///
     /// The route macros call this automatically when a handler extracts
-    /// [`crate::Multipart`]. The schema is a generic form object whose values
+    /// [`crate::Multipart`] or [`crate::SpooledMultipart`]. The schema is a generic form object whose values
     /// may be strings or binary file parts; per-field limits come from
     /// [`crate::MultipartLimits`].
     #[must_use]

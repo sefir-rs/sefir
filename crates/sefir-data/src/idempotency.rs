@@ -10,10 +10,11 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, Method, StatusCode};
 use sefir_core::ApiError;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{DataError, DataResult};
@@ -58,7 +59,7 @@ impl Default for IdempotencyConfig {
 }
 
 /// A response captured for idempotent replay.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredResponse {
     /// HTTP status code.
     pub status: u16,
@@ -115,6 +116,50 @@ impl StoredResponse {
         }
         response
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredResponseWire {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+/// Encodes a stored response compactly (base64 for header values and body).
+pub(crate) fn encode_stored_response(response: &StoredResponse) -> DataResult<String> {
+    let wire = StoredResponseWire {
+        status: response.status,
+        headers: response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), STANDARD.encode(value)))
+            .collect(),
+        body: STANDARD.encode(&response.body),
+    };
+    serde_json::to_string(&wire)
+        .map_err(|error| DataError::Store(format!("idempotency response encode failed: {error}")))
+}
+
+/// Decodes a response produced by [`encode_stored_response`].
+pub(crate) fn decode_stored_response(encoded: &str) -> DataResult<StoredResponse> {
+    let wire: StoredResponseWire = serde_json::from_str(encoded).map_err(|error| {
+        DataError::Store(format!("idempotency response decode failed: {error}"))
+    })?;
+    let mut headers = Vec::with_capacity(wire.headers.len());
+    for (name, value) in wire.headers {
+        let value = STANDARD.decode(value.as_bytes()).map_err(|error| {
+            DataError::Store(format!("idempotency header decode failed: {error}"))
+        })?;
+        headers.push((name, value));
+    }
+    let body = STANDARD
+        .decode(wire.body.as_bytes())
+        .map_err(|error| DataError::Store(format!("idempotency body decode failed: {error}")))?;
+    Ok(StoredResponse {
+        status: wire.status,
+        headers,
+        body,
+    })
 }
 
 /// Result of attempting to reserve an idempotency key.

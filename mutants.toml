@@ -1,0 +1,11 @@
+# cargo-mutants scope for the opt-in mutation workflow (schedule/manual).
+examine_globs = [
+  "crates/sefir-auth/src/*.rs",
+  "crates/sefir-security/src/*.rs",
+]
+exclude_globs = [
+  "crates/sefir-auth/src/oidc.rs",
+  "crates/sefir-auth/src/redis_store.rs",
+  "crates/sefir-auth/src/postgres_store.rs",
+]
+timeout_multiplier = 3.0

@@ -17,9 +17,10 @@ pub mod route;
 pub mod schema;
 pub mod secret;
 pub mod state;
+pub mod upload;
 pub mod validate;
 
-pub use config::ConfigError;
+pub use config::{ConfigError, DebugSettings, redact_config_json};
 pub use error::{ApiError, ApiResult, PROBLEM_TYPE_BASE, ProblemDetails, problem_type_uri};
 pub use extract::{Json, Path, Query, State, Validated};
 pub use multipart::{Multipart, MultipartField, MultipartLimits};
@@ -30,6 +31,10 @@ pub use route::{
 pub use schema::Schema;
 pub use secret::Secret;
 pub use state::SefirState;
+pub use upload::{
+    FileKind, SpooledField, SpooledFieldValue, SpooledFile, SpooledMultipart,
+    SpooledMultipartConfig, detect_file_kind, sanitize_file_name, validate_upload_content,
+};
 pub use validate::{
     EmailCheck, FieldError, LengthCheck, RangeCheck, Validate, ValidationErrors, is_valid_email,
 };

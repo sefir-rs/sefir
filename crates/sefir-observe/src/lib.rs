@@ -18,6 +18,8 @@
 
 mod health;
 mod metrics;
+#[cfg(feature = "otel")]
+pub mod otel;
 
 use sefir_core::ConfigError;
 
@@ -26,6 +28,11 @@ pub use health::{
     readiness_detailed,
 };
 pub use metrics::{Metrics, middleware, prometheus_response};
+#[cfg(feature = "otel")]
+pub use otel::{
+    OtelConfig, OtelError, OtelExportReport, OtelExporter, OtelTraceBuffer, TraceContext,
+    export_once, otel_trace_middleware,
+};
 
 /// Configuration for the optional observability endpoints mounted by the
 /// facade's `App::observe`.
@@ -43,6 +50,10 @@ pub struct ObserveConfig {
     /// Defaults to `false`; details are always logged server-side. Only enable
     /// this for trusted/internal monitoring callers.
     pub expose_check_details: bool,
+    /// Optional OTLP/HTTP JSON exporter and W3C trace propagation config.
+    /// `None` disables OpenTelemetry export. Requires the `otel` feature.
+    #[cfg(feature = "otel")]
+    pub otel: Option<OtelConfig>,
 }
 
 impl Default for ObserveConfig {
@@ -61,6 +72,8 @@ impl ObserveConfig {
             readiness_path: Some("/readyz".to_owned()),
             health: HealthRegistry::new(),
             expose_check_details: false,
+            #[cfg(feature = "otel")]
+            otel: None,
         }
     }
 
@@ -72,6 +85,31 @@ impl ObserveConfig {
     pub fn expose_check_details(mut self, expose: bool) -> Self {
         self.expose_check_details = expose;
         self
+    }
+
+    /// Returns production configuration problems for observability settings.
+    ///
+    /// Flags `expose_check_details` (raw readiness dependency errors are
+    /// intended only for trusted internal monitoring) and non-HTTPS OTLP
+    /// endpoints when the `otel` feature is enabled.
+    #[must_use]
+    pub fn production_issues(&self) -> Vec<&'static str> {
+        let mut issues = Vec::new();
+        if self.expose_check_details {
+            issues.push(
+                "readiness check details are exposed; set ObserveConfig::expose_check_details(false) in production",
+            );
+        }
+        #[cfg(feature = "otel")]
+        if let Some(otel) = &self.otel
+            && let Ok(url) = reqwest::Url::parse(otel.endpoint.trim())
+            && url.scheme() != "https"
+        {
+            issues.push(
+                "OTEL exporter endpoint is not HTTPS; use a TLS collector endpoint or a secured private transport in production",
+            );
+        }
+        issues
     }
 
     /// Sets the metrics path.
@@ -161,6 +199,39 @@ impl ObserveConfig {
     #[must_use]
     pub fn disable_readiness(mut self) -> Self {
         self.readiness_path = None;
+        self
+    }
+
+    /// Enables periodic OTLP/HTTP JSON metric/trace export and W3C trace
+    /// context propagation using `config`.
+    ///
+    /// The exporter task is started when the app router is finalized; invalid
+    /// config is logged and ignored by the router (validate before calling
+    /// [`ObserveConfig::try_otel`] for startup errors).
+    #[cfg(feature = "otel")]
+    #[must_use]
+    pub fn otel(mut self, config: OtelConfig) -> Self {
+        self.otel = Some(config);
+        self
+    }
+
+    /// Fallible variant of [`ObserveConfig::otel`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] when the OTLP config is invalid.
+    #[cfg(feature = "otel")]
+    pub fn try_otel(mut self, config: OtelConfig) -> Result<Self, ConfigError> {
+        config.validate()?;
+        self.otel = Some(config);
+        Ok(self)
+    }
+
+    /// Disables OpenTelemetry export.
+    #[cfg(feature = "otel")]
+    #[must_use]
+    pub fn disable_otel(mut self) -> Self {
+        self.otel = None;
         self
     }
 

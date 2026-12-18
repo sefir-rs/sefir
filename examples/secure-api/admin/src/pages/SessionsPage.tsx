@@ -20,6 +20,7 @@ import {
 } from "../components/ui/table";
 import { errorMessage, fetchSessions, revokeSession } from "../lib/api";
 import { formatDateTime, formatRelative, shortId } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { useRequest } from "../lib/use-request";
 import type { AdminSession } from "../types";
@@ -27,6 +28,7 @@ import type { AdminSession } from "../types";
 type Filter = "all" | "active" | "expired";
 
 export function SessionsPage() {
+  const { t } = useI18n();
   const sessions = useRequest(fetchSessions);
   const { toast } = useToast();
   const reauth = useReauth();
@@ -55,14 +57,14 @@ export function SessionsPage() {
     try {
       await reauth.run(() => revokeSession(selected.id));
       toast({
-        title: "Session revoked",
-        description: `Session ${shortId(selected.id, 8)} was removed immediately.`,
+        title: t("Session revoked"),
+        description: t("Session {id} was removed immediately.", { id: shortId(selected.id, 8) }),
         tone: "success",
       });
       setSelected(null);
       sessions.reload();
     } catch (caught) {
-      toast({ title: "Could not revoke session", description: errorMessage(caught), tone: "error" });
+      toast({ title: t("Could not revoke session"), description: errorMessage(caught), tone: "error" });
       setSelected(null);
     } finally {
       setRevoking(false);
@@ -70,16 +72,16 @@ export function SessionsPage() {
   };
 
   const filters: Array<{ key: Filter; label: string; count: number }> = [
-    { key: "all", label: "All", count: all.length },
-    { key: "active", label: "Active", count: activeCount },
-    { key: "expired", label: "Expired", count: expiredCount },
+    { key: "all", label: t("All"), count: all.length },
+    { key: "active", label: t("Active"), count: activeCount },
+    { key: "expired", label: t("Expired"), count: expiredCount },
   ];
 
   return (
     <>
       <PageHeader
-        title="Sessions"
-        description="Opaque server-side sessions. Revoking a session signs that client out immediately."
+        title={t("Sessions")}
+        description={t("Opaque server-side sessions. Revoking a session signs that client out immediately.")}
         actions={
           <Button
             variant="outline"
@@ -88,7 +90,7 @@ export function SessionsPage() {
             disabled={sessions.loading}
           >
             <RefreshCw className={sessions.loading ? "animate-spin" : ""} />
-            Refresh
+            {t("Refresh")}
           </Button>
         }
       />
@@ -134,20 +136,20 @@ export function SessionsPage() {
           ) : filtered.length === 0 ? (
             <EmptyState
               icon={<MonitorSmartphone />}
-              title="No sessions in this view"
-              description="New sign-ins create opaque sessions that appear here."
+              title={t("No sessions in this view")}
+              description={t("New sign-ins create opaque sessions that appear here.")}
             />
           ) : (
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>Session</TableHead>
-                  <TableHead>Roles</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead>Last seen</TableHead>
-                  <TableHead>Idle expiry</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
+                  <TableHead>{t("Session")}</TableHead>
+                  <TableHead>{t("Roles")}</TableHead>
+                  <TableHead>{t("Created")}</TableHead>
+                  <TableHead>{t("Last seen")}</TableHead>
+                  <TableHead>{t("Idle expiry")}</TableHead>
+                  <TableHead>{t("Status")}</TableHead>
+                  <TableHead className="text-right">{t("Action")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -184,7 +186,7 @@ export function SessionsPage() {
                       {formatDateTime(session.lastSeenAt)}
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                      <span title={`Absolute expiry: ${formatDateTime(session.absoluteExpiresAt)}`}>
+                      <span title={t("Absolute expiry: {date}", { date: formatDateTime(session.absoluteExpiresAt) })}>
                         {formatDateTime(session.idleExpiresAt)}
                       </span>
                     </TableCell>
@@ -192,10 +194,10 @@ export function SessionsPage() {
                       {session.active ? (
                         <Badge variant="success">
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                          Active
+                          {t("Active")}
                         </Badge>
                       ) : (
-                        <Badge variant="muted">Expired</Badge>
+                        <Badge variant="muted">{t("Expired")}</Badge>
                       )}
                     </TableCell>
                     <TableCell className="text-right">
@@ -207,7 +209,7 @@ export function SessionsPage() {
                         onClick={() => setSelected(session)}
                       >
                         <LogOut />
-                        Revoke
+                        {t("Revoke")}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -221,13 +223,13 @@ export function SessionsPage() {
       <ConfirmDialog
         open={selected !== null}
         onOpenChange={(open) => (!open ? setSelected(null) : undefined)}
-        title="Revoke this session?"
+        title={t("Revoke this session?")}
         description={
           selected
-            ? `The client signed in as ${selected.subject} will be signed out immediately. This action cannot be undone.`
+            ? t("The client signed in as {subject} will be signed out immediately. This action cannot be undone.", { subject: selected.subject })
             : ""
         }
-        confirmLabel="Revoke session"
+        confirmLabel={t("Revoke session")}
         loading={revoking}
         onConfirm={confirmRevoke}
       />

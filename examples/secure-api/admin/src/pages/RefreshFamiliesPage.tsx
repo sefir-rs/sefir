@@ -21,6 +21,7 @@ import {
 } from "../components/ui/table";
 import { errorMessage, fetchRefreshFamilies, revokeRefreshFamily } from "../lib/api";
 import { copyToClipboard, formatDate, formatRelative, shortId } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { useRequest } from "../lib/use-request";
 import type { AdminRefreshFamily } from "../types";
@@ -28,6 +29,7 @@ import type { AdminRefreshFamily } from "../types";
 type Filter = "all" | "active" | "revoked";
 
 export function RefreshFamiliesPage() {
+  const { t } = useI18n();
   const families = useRequest(fetchRefreshFamilies);
   const { toast } = useToast();
   const reauth = useReauth();
@@ -55,7 +57,7 @@ export function RefreshFamiliesPage() {
       setCopiedId(familyId);
       window.setTimeout(() => setCopiedId((current) => (current === familyId ? null : current)), 1600);
     } catch {
-      toast({ title: "Copy failed", tone: "error" });
+      toast({ title: t("Copy failed"), tone: "error" });
     }
   };
 
@@ -67,15 +69,15 @@ export function RefreshFamiliesPage() {
     try {
       await reauth.run(() => revokeRefreshFamily(selected.familyId));
       toast({
-        title: "Refresh family revoked",
-        description: "The token family and its linked sessions are now invalid.",
+        title: t("Refresh family revoked"),
+        description: t("The token family and its linked sessions are now invalid."),
         tone: "success",
       });
       setSelected(null);
       families.reload();
     } catch (caught) {
       toast({
-        title: "Could not revoke family",
+        title: t("Could not revoke family"),
         description: errorMessage(caught),
         tone: "error",
       });
@@ -86,16 +88,16 @@ export function RefreshFamiliesPage() {
   };
 
   const filters: Array<{ key: Filter; label: string; count: number }> = [
-    { key: "all", label: "All", count: all.length },
-    { key: "active", label: "Active", count: activeCount },
-    { key: "revoked", label: "Revoked", count: revokedCount },
+    { key: "all", label: t("All"), count: all.length },
+    { key: "active", label: t("Active"), count: activeCount },
+    { key: "revoked", label: t("Revoked"), count: revokedCount },
   ];
 
   return (
     <>
       <PageHeader
-        title="Refresh tokens"
-        description="Rotating refresh-token families grouped from stored hashes. Raw tokens are never exposed."
+        title={t("Refresh tokens")}
+        description={t("Rotating refresh-token families grouped from stored hashes. Raw tokens are never exposed.")}
         actions={
           <Button
             variant="outline"
@@ -104,7 +106,7 @@ export function RefreshFamiliesPage() {
             disabled={families.loading}
           >
             <RefreshCw className={families.loading ? "animate-spin" : ""} />
-            Refresh
+            {t("Refresh")}
           </Button>
         }
       />
@@ -112,8 +114,7 @@ export function RefreshFamiliesPage() {
       <Alert variant="info" className="mb-4">
         <Info />
         <span>
-          Revoking a family invalidates every token in it and signs out all sessions linked to
-          that family.
+          {t("Revoking a family invalidates every token in it and signs out all sessions linked to that family.")}
         </span>
       </Alert>
 
@@ -158,21 +159,21 @@ export function RefreshFamiliesPage() {
           ) : filtered.length === 0 ? (
             <EmptyState
               icon={<RefreshCcw />}
-              title="No refresh families in this view"
-              description="Signing in starts a refresh-token family linked to a session."
+              title={t("No refresh families in this view")}
+              description={t("Signing in starts a refresh-token family linked to a session.")}
             />
           ) : (
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>Family</TableHead>
-                  <TableHead>Subject</TableHead>
-                  <TableHead>Roles</TableHead>
-                  <TableHead>Tokens</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead>Expires</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
+                  <TableHead>{t("Family")}</TableHead>
+                  <TableHead>{t("Subject")}</TableHead>
+                  <TableHead>{t("Roles")}</TableHead>
+                  <TableHead>{t("Tokens")}</TableHead>
+                  <TableHead>{t("Created")}</TableHead>
+                  <TableHead>{t("Expires")}</TableHead>
+                  <TableHead>{t("Status")}</TableHead>
+                  <TableHead className="text-right">{t("Action")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -190,8 +191,8 @@ export function RefreshFamiliesPage() {
                           type="button"
                           onClick={() => copyFamily(family.familyId)}
                           className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          aria-label="Copy family id"
-                          title="Copy family id"
+                          aria-label={t("Copy family id")}
+                          title={t("Copy family id")}
                         >
                           {copiedId === family.familyId ? (
                             <Check className="size-3.5 text-emerald-600" />
@@ -215,7 +216,7 @@ export function RefreshFamiliesPage() {
                       <span className="font-medium text-foreground tabular-nums">
                         {family.activeTokens}
                       </span>{" "}
-                      active / {family.tokenCount} total
+                      {t("active / {total} total", { total: family.tokenCount })}
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                       <span title={formatDate(family.createdAt)}>
@@ -229,15 +230,15 @@ export function RefreshFamiliesPage() {
                       {family.revoked ? (
                         <Badge variant="destructive">
                           <ShieldOff className="size-3" />
-                          Revoked
+                          {t("Revoked")}
                         </Badge>
                       ) : family.activeTokens > 0 ? (
                         <Badge variant="success">
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                          Active
+                          {t("Active")}
                         </Badge>
                       ) : (
-                        <Badge variant="muted">Inactive</Badge>
+                        <Badge variant="muted">{t("Inactive")}</Badge>
                       )}
                     </TableCell>
                     <TableCell className="text-right">
@@ -249,7 +250,7 @@ export function RefreshFamiliesPage() {
                         onClick={() => setSelected(family)}
                       >
                         <ShieldOff />
-                        Revoke
+                        {t("Revoke")}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -263,13 +264,13 @@ export function RefreshFamiliesPage() {
       <ConfirmDialog
         open={selected !== null}
         onOpenChange={(open) => (!open ? setSelected(null) : undefined)}
-        title="Revoke refresh family?"
+        title={t("Revoke refresh family?")}
         description={
           selected
-            ? `Every token in family ${shortId(selected.familyId, 10)} for ${selected.subject} will be invalidated, and linked sessions will be signed out.`
+            ? t("Every token in family {id} for {subject} will be invalidated, and linked sessions will be signed out.", { id: shortId(selected.familyId, 10), subject: selected.subject })
             : ""
         }
-        confirmLabel="Revoke family"
+        confirmLabel={t("Revoke family")}
         loading={revoking}
         onConfirm={confirmRevoke}
       />

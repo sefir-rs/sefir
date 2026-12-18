@@ -70,8 +70,12 @@ header are fingerprinted (method, path/query, credentials, body) and their
 non-5xx responses are replayed for repeats within the TTL. Reusing a key with a
 different request returns `409 idempotency_conflict`. The built-in
 `MemoryIdempotencyStore` is process-local and enforces configurable
-`max_entries` and `max_stored_bytes` budgets; implement `IdempotencyStore` for a
-shared backend (Redis/SQL).
+`max_entries` and `max_stored_bytes` budgets. For multi-instance deployments,
+use `PostgresIdempotencyStore` (call `ensure_idempotency_schema` or apply
+`migrations-postgres/0002_idempotency.sql`, and schedule `purge_expired`) or
+`RedisIdempotencyStore` behind the `redis-data` feature (SHA-256 keys,
+single-key Lua reservations, TTL expiry). Both shared stores enforce response
+size limits (`with_max_response_bytes`, default 4 MiB).
 
 ## ETags and preconditions
 

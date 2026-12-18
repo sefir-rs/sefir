@@ -2619,6 +2619,7 @@ dependencies = [
  "http",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "uuid",
  "zeroize",
@@ -2632,6 +2633,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "http",
+ "redis",
  "sea-orm",
  "sefir-core",
  "serde",
@@ -2674,6 +2676,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -2703,7 +2706,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "getrandom 0.4.4",
  "http",
+ "reqwest",
  "sefir-core",
  "serde_json",
  "tokio",

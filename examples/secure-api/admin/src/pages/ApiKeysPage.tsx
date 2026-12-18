@@ -45,6 +45,7 @@ import {
   revokeApiKey,
 } from "../lib/api";
 import { copyToClipboard, formatDate, formatRelative, shortId } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { useRequest } from "../lib/use-request";
 import type { AdminApiKey, CreatedApiKey } from "../types";
@@ -71,6 +72,7 @@ function CreateApiKeyDialog({
   onOpenChange: (open: boolean) => void;
   onCreated: (created: CreatedApiKey) => void;
 }) {
+  const { t } = useI18n();
   const [subject, setSubject] = React.useState("");
   const [roles, setRoles] = React.useState<string[]>([]);
   const [scopes, setScopes] = React.useState("");
@@ -103,11 +105,11 @@ function CreateApiKeyDialog({
     }
     setError(null);
     if (!subject.trim()) {
-      setError("Enter a subject for the key, for example service-reports.");
+      setError(t("Enter a subject for the key, for example service-reports."));
       return;
     }
     if (roles.length === 0) {
-      setError("Select at least one role.");
+      setError(t("Select at least one role."));
       return;
     }
     setSubmitting(true);
@@ -137,9 +139,9 @@ function CreateApiKeyDialog({
     <Dialog open={open} onOpenChange={(next) => (!submitting ? onOpenChange(next) : undefined)}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Create API key</DialogTitle>
+          <DialogTitle>{t("Create API key")}</DialogTitle>
           <DialogDescription>
-            The raw key is shown once after creation and stored only as a SHA-256 hash.
+            {t("The raw key is shown once after creation and stored only as a SHA-256 hash.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -151,7 +153,7 @@ function CreateApiKeyDialog({
           ) : null}
 
           <div className="space-y-2">
-            <Label htmlFor="key-subject">Subject</Label>
+            <Label htmlFor="key-subject">{t("Subject")}</Label>
             <Input
               id="key-subject"
               value={subject}
@@ -161,12 +163,12 @@ function CreateApiKeyDialog({
               disabled={submitting}
             />
             <p className="text-xs text-muted-foreground">
-              A service name or user subject this key acts as.
+              {t("A service name or user subject this key acts as.")}
             </p>
           </div>
 
           <fieldset className="space-y-2">
-            <legend className="text-sm font-medium leading-none">Roles</legend>
+            <legend className="text-sm font-medium leading-none">{t("Roles")}</legend>
             <div className="grid gap-2 sm:grid-cols-3">
               {ROLE_OPTIONS.map((option) => {
                 const checked = roles.includes(option.value);
@@ -188,10 +190,10 @@ function CreateApiKeyDialog({
                         disabled={submitting}
                         className="size-3.5 accent-[var(--primary)]"
                       />
-                      {option.label}
+                      {t(option.label)}
                     </span>
                     <span className="text-[11px] leading-snug text-muted-foreground">
-                      {option.description}
+                      {t(option.description)}
                     </span>
                   </label>
                 );
@@ -201,7 +203,7 @@ function CreateApiKeyDialog({
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="key-scopes">Scopes</Label>
+              <Label htmlFor="key-scopes">{t("Scopes")}</Label>
               <Input
                 id="key-scopes"
                 value={scopes}
@@ -209,10 +211,10 @@ function CreateApiKeyDialog({
                 placeholder="todos:read, todos:write"
                 disabled={submitting}
               />
-              <p className="text-xs text-muted-foreground">Optional, comma-separated.</p>
+              <p className="text-xs text-muted-foreground">{t("Optional, comma-separated.")}</p>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="key-expiry">Expiry</Label>
+              <Label htmlFor="key-expiry">{t("Expiry")}</Label>
               <select
                 id="key-expiry"
                 value={expiry}
@@ -222,11 +224,11 @@ function CreateApiKeyDialog({
               >
                 {EXPIRY_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}
+                    {t(option.label)}
                   </option>
                 ))}
               </select>
-              <p className="text-xs text-muted-foreground">Between 1 and 3650 days.</p>
+              <p className="text-xs text-muted-foreground">{t("Between 1 and 3650 days.")}</p>
             </div>
           </div>
 
@@ -236,11 +238,11 @@ function CreateApiKeyDialog({
               disabled={submitting}
               onClick={() => onOpenChange(false)}
             >
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button type="submit" disabled={submitting}>
               {submitting ? <Loader2 className="animate-spin" /> : <KeyRound />}
-              {submitting ? "Creating…" : "Create key"}
+              {submitting ? t("Creating…") : t("Create key")}
             </Button>
           </DialogFooter>
         </form>
@@ -250,6 +252,7 @@ function CreateApiKeyDialog({
 }
 
 export function ApiKeysPage() {
+  const { t } = useI18n();
   const keys = useRequest(fetchApiKeys);
   const { toast } = useToast();
   const reauth = useReauth();
@@ -266,7 +269,7 @@ export function ApiKeysPage() {
       setCopied(marker);
       window.setTimeout(() => setCopied((current) => (current === marker ? null : current)), 1600);
     } catch {
-      toast({ title: "Copy failed", tone: "error" });
+      toast({ title: t("Copy failed"), tone: "error" });
     }
   };
 
@@ -292,14 +295,14 @@ export function ApiKeysPage() {
     try {
       await reauth.run(() => revokeApiKey(selected.id));
       toast({
-        title: "API key revoked",
-        description: `Key ${shortId(selected.id, 8)} can no longer authenticate.`,
+        title: t("API key revoked"),
+        description: t("Key {id} can no longer authenticate.", { id: shortId(selected.id, 8) }),
         tone: "success",
       });
       setSelected(null);
       keys.reload();
     } catch (caught) {
-      toast({ title: "Could not revoke key", description: errorMessage(caught), tone: "error" });
+      toast({ title: t("Could not revoke key"), description: errorMessage(caught), tone: "error" });
       setSelected(null);
     } finally {
       setRevoking(false);
@@ -311,17 +314,17 @@ export function ApiKeysPage() {
   return (
     <>
       <PageHeader
-        title="API keys"
-        description="Hashed service credentials with roles, scopes, and optional expiry."
+        title={t("API keys")}
+        description={t("Hashed service credentials with roles, scopes, and optional expiry.")}
         actions={
           <>
             <Button variant="outline" size="sm" onClick={keys.reload} disabled={keys.loading}>
               <RefreshCw className={keys.loading ? "animate-spin" : ""} />
-              Refresh
+              {t("Refresh")}
             </Button>
             <Button size="sm" onClick={() => setCreateOpen(true)}>
               <Plus />
-              Create API key
+              {t("Create API key")}
             </Button>
           </>
         }
@@ -347,12 +350,12 @@ export function ApiKeysPage() {
           ) : list.length === 0 ? (
             <EmptyState
               icon={<KeyRound />}
-              title="No API keys yet"
-              description="Create a scoped API key for a service or integration. The raw key is shown once."
+              title={t("No API keys yet")}
+              description={t("Create a scoped API key for a service or integration. The raw key is shown once.")}
               action={
                 <Button size="sm" onClick={() => setCreateOpen(true)}>
                   <Plus />
-                  Create API key
+                  {t("Create API key")}
                 </Button>
               }
             />
@@ -360,14 +363,14 @@ export function ApiKeysPage() {
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>Key</TableHead>
-                  <TableHead>Subject</TableHead>
-                  <TableHead>Roles</TableHead>
-                  <TableHead>Scopes</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead>Expires</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
+                  <TableHead>{t("Key")}</TableHead>
+                  <TableHead>{t("Subject")}</TableHead>
+                  <TableHead>{t("Roles")}</TableHead>
+                  <TableHead>{t("Scopes")}</TableHead>
+                  <TableHead>{t("Created")}</TableHead>
+                  <TableHead>{t("Expires")}</TableHead>
+                  <TableHead>{t("Status")}</TableHead>
+                  <TableHead className="text-right">{t("Action")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -382,8 +385,8 @@ export function ApiKeysPage() {
                           type="button"
                           onClick={() => copy(key.id, "id")}
                           className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          aria-label="Copy key id"
-                          title="Copy key id"
+                          aria-label={t("Copy key id")}
+                          title={t("Copy key id")}
                         >
                           {copied === "id" ? (
                             <Check className="size-3.5 text-emerald-600" />
@@ -428,10 +431,10 @@ export function ApiKeysPage() {
                       {key.active ? (
                         <Badge variant="success">
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                          Active
+                          {t("Active")}
                         </Badge>
                       ) : (
-                        <Badge variant="muted">Expired</Badge>
+                        <Badge variant="muted">{t("Expired")}</Badge>
                       )}
                     </TableCell>
                     <TableCell className="text-right">
@@ -442,7 +445,7 @@ export function ApiKeysPage() {
                         onClick={() => setSelected(key)}
                       >
                         <ShieldOff />
-                        Revoke
+                        {t("Revoke")}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -462,10 +465,10 @@ export function ApiKeysPage() {
       <Dialog open={revealOpen} onOpenChange={closeReveal}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>API key created</DialogTitle>
+            <DialogTitle>{t("API key created")}</DialogTitle>
             <DialogDescription>
               {created
-                ? `Key ${shortId(created.record.id, 10)} for ${created.record.subject} is ready to use.`
+                ? t("Key {id} for {subject} is ready to use.", { id: shortId(created.record.id, 10), subject: created.record.subject })
                 : ""}
             </DialogDescription>
           </DialogHeader>
@@ -474,14 +477,13 @@ export function ApiKeysPage() {
               <Alert variant="warning">
                 <AlertTriangle />
                 <span>
-                  Copy this key now. It will not be shown again and cannot be recovered from the
-                  stored hash.
+                  {t("Copy this key now. It will not be shown again and cannot be recovered from the stored hash.")}
                 </span>
               </Alert>
               <div className="rounded-xl border bg-muted/50 p-3">
                 <div className="flex items-center justify-between gap-2 pb-2">
                   <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-                    Raw API key
+                    {t("Raw API key")}
                   </span>
                   <Button
                     variant="outline"
@@ -489,7 +491,7 @@ export function ApiKeysPage() {
                     onClick={() => copy(created.key, "key")}
                   >
                     {copied === "key" ? <Check /> : <Copy />}
-                    {copied === "key" ? "Copied" : "Copy"}
+                    {copied === "key" ? t("Copied") : t("Copy")}
                   </Button>
                 </div>
                 <code className="block break-all rounded-md bg-card px-3 py-2 font-mono text-xs leading-relaxed text-foreground ring-1 ring-inset ring-border">
@@ -497,7 +499,7 @@ export function ApiKeysPage() {
                 </code>
               </div>
               <DialogFooter className="mt-4">
-                <Button onClick={() => closeReveal(false)}>Done</Button>
+                <Button onClick={() => closeReveal(false)}>{t("Done")}</Button>
               </DialogFooter>
             </div>
           ) : null}
@@ -507,13 +509,13 @@ export function ApiKeysPage() {
       <ConfirmDialog
         open={selected !== null}
         onOpenChange={(open) => (!open ? setSelected(null) : undefined)}
-        title="Revoke API key?"
+        title={t("Revoke API key?")}
         description={
           selected
-            ? `Any client using key ${shortId(selected.id, 10)} (${selected.subject}) will receive 401 responses. This cannot be undone.`
+            ? t("Any client using key {id} ({subject}) will receive 401 responses. This cannot be undone.", { id: shortId(selected.id, 10), subject: selected.subject })
             : ""
         }
-        confirmLabel="Revoke key"
+        confirmLabel={t("Revoke key")}
         loading={revoking}
         onConfirm={confirmRevoke}
       />

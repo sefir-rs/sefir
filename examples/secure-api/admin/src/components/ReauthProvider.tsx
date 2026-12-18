@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
+import { useI18n } from "../lib/i18n";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import {
@@ -33,6 +34,7 @@ interface ReauthContextValue {
 const ReauthContext = React.createContext<ReauthContextValue | null>(null);
 
 export function ReauthProvider({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n();
   const pending = React.useRef<PendingAction | null>(null);
   const [open, setOpen] = React.useState(false);
   const [password, setPassword] = React.useState("");
@@ -54,7 +56,7 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
     pending.current = null;
     setOpen(false);
     reset();
-    current?.reject(new Error("Re-authentication cancelled."));
+    current?.reject(new Error(t("Re-authentication cancelled.")));
   }, [reset]);
 
   const finish = React.useCallback(async () => {
@@ -102,7 +104,7 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
     }
     setError(null);
     if (!password) {
-      setError("Enter your password.");
+      setError(t("Enter your password."));
       return;
     }
     setLoading(true);
@@ -129,7 +131,7 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
     }
     setError(null);
     if (!code.trim()) {
-      setError("Enter a code from your authenticator app or a recovery code.");
+      setError(t("Enter a code from your authenticator app or a recovery code."));
       return;
     }
     setLoading(true);
@@ -169,10 +171,9 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
                 <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-orange-500/12 text-orange-700 dark:text-orange-300">
                   <ShieldCheck className="size-5" />
                 </div>
-                <DialogTitle>Confirm it&apos;s you</DialogTitle>
+                <DialogTitle>{t("Confirm it's you")}</DialogTitle>
                 <DialogDescription>
-                  Re-enter your password to continue. Sensitive admin actions require a
-                  recent confirmation.
+                  {t("Re-enter your password to continue. Sensitive admin actions require a recent confirmation.")}
                 </DialogDescription>
               </DialogHeader>
               {error ? (
@@ -182,7 +183,7 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
               ) : null}
               <form onSubmit={submitPassword} className="mt-5 space-y-4" noValidate>
                 <div className="space-y-2">
-                  <Label htmlFor="reauth-password">Password</Label>
+                  <Label htmlFor="reauth-password">{t("Password")}</Label>
                   <Input
                     id="reauth-password"
                     type="password"
@@ -195,11 +196,11 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
                 </div>
                 <DialogFooter>
                   <Button variant="outline" disabled={loading} onClick={cancel}>
-                    Cancel
+                    {t("Cancel")}
                   </Button>
                   <Button type="submit" disabled={loading}>
                     {loading ? <Loader2 className="animate-spin" /> : null}
-                    {loading ? "Confirming…" : "Confirm"}
+                    {loading ? t("Confirming…") : t("Confirm")}
                   </Button>
                 </DialogFooter>
               </form>
@@ -210,10 +211,9 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
                 <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-orange-500/12 text-orange-700 dark:text-orange-300">
                   <ShieldCheck className="size-5" />
                 </div>
-                <DialogTitle>Confirm with your second factor</DialogTitle>
+                <DialogTitle>{t("Confirm with your second factor")}</DialogTitle>
                 <DialogDescription>
-                  Enter the 6-digit code from your authenticator app or one of your recovery
-                  codes. This step is single-use.
+                  {t("Enter the 6-digit code from your authenticator app or one of your recovery codes. This step is single-use.")}
                 </DialogDescription>
               </DialogHeader>
               {error ? (
@@ -223,12 +223,12 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
               ) : null}
               <form onSubmit={submitCode} className="mt-5 space-y-4" noValidate>
                 <div className="space-y-2">
-                  <Label htmlFor="reauth-code">Authentication code</Label>
+                  <Label htmlFor="reauth-code">{t("Authentication code")}</Label>
                   <Input
                     id="reauth-code"
                     autoComplete="one-time-code"
                     autoFocus
-                    placeholder="123456 or recovery code"
+                    placeholder={t("123456 or recovery code")}
                     value={code}
                     onChange={(event) => setCode(event.target.value)}
                     disabled={loading}
@@ -237,11 +237,11 @@ export function ReauthProvider({ children }: { children: React.ReactNode }) {
                 </div>
                 <DialogFooter>
                   <Button variant="outline" disabled={loading} onClick={cancel}>
-                    Cancel
+                    {t("Cancel")}
                   </Button>
                   <Button type="submit" disabled={loading}>
                     {loading ? <Loader2 className="animate-spin" /> : null}
-                    {loading ? "Verifying…" : "Verify"}
+                    {loading ? t("Verifying…") : t("Verify")}
                   </Button>
                 </DialogFooter>
               </form>

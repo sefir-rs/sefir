@@ -115,7 +115,7 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   non-`__Host-` session cookie names, JWT verification with `typ` disabled or
   clock-skew leeway above 300 seconds, or authentication enabled without an
   audit sink. This is a preflight, not a complete production audit; it does not
-  inspect TLS termination, arbitrary config secrets, debug settings, or edge
+  inspect TLS termination, arbitrary application-specific config secrets, or edge
   protections.
 - **Passwords (`sefir-auth`):** Argon2id v0x13 via the RustCrypto `argon2`
   crate; `PasswordHasher::new` rejects parameters below OWASP minimums (19 MiB,
@@ -304,30 +304,55 @@ internet-facing hardened software:
   framework login endpoint; the flow lives in example handlers. The example
   seals TOTP secrets with `TotpSecretCipher` using an ephemeral per-process
   key; sensitive admin mutations and MFA enrollment require recent
-  re-authentication in the example. Real applications must persist/load the
-  key from a secret manager or KMS, plan rotation re-encryption, and own
-  atomic consumption of recovery codes and `last_used_step` in their store.
-  `MfaChallengeManager` is in-memory and process-local; a multi-instance
-  deployment needs a shared store with the same atomic consume semantics. MFA
-  is opt-in per enrolled user; the example does not force enrollment.
+  re-authentication in the example. `SecretKeyProvider`/`InMemoryKeyProvider`/`FileSecretKeyProvider`
+  and `VersionedTotpCipher` support versioned `v2:` ciphertexts, legacy `v1:`
+  reads with key version 1, `reencrypt` migration, and atomic reload of a
+  mounted key-ring JSON; cloud KMS SDK providers and atomic multi-record
+  re-encryption remain application responsibilities. `MfaFactorService` stores
+  only sealed secrets/recovery hashes and makes TOTP-step/recovery consumption
+  atomic through `MfaFactorStore` (memory/PostgreSQL); cloud KMS and built-in
+  HTTP MFA endpoints remain application modules. Real applications must persist/load keys from a
+  secret manager or KMS and own atomic consumption of recovery codes and
+  `last_used_step` in their store.
+  `MfaChallengeManager` remains in-memory and process-local; multi-instance
+  deployments can use `MfaChallengeService` with `RedisMfaChallengeStore`
+  (`redis-auth`) or `PostgresMfaChallengeStore` (`postgres-auth`), which hash
+  tokens, enforce expiry/capacity, and consume atomically (Redis GET/DEL;
+  PostgreSQL `DELETE ... RETURNING`). MFA is opt-in per enrolled user; the
+  example does not force enrollment.
 - `LoginLimiter` is in-memory, process-local, and identifies accounts by a
   SHA-256 hash of the supplied normalized account name rather than storing
   raw names. It intentionally does not reveal whether an account exists. An
   attacker can lock a known account for the lockout window (account-lockout
   denial of service); tune window/lockout or add risk-based challenges as
-  needed. Multi-instance deployments need shared counters (for example
-  `RedisLoginLimiter` or a custom `LoginThrottle` store).
-- The optional MCP endpoint has no built-in per-user authentication, RBAC, or
-  tenant scoping; it exposes route/schema metadata (including hidden routes via
-  `include_hidden`/`sefir://routes`) to anyone who can reach it. An optional
-  shared static bearer token (`McpConfig::bearer_token`) can restrict access
-  with constant-time comparison, but it has no per-user identity or automatic
-  rotation. Keep it local or protect it at the edge/network layer, and leave
-  it disabled in production unless `allow_in_production(true)` is intentional.
-  It does not verify that handlers enforce authorization. Applications can add
-  a custom `McpAuthorizer` hook (`McpConfig::authorizer`) for per-request
-  identity/RBAC checks; no built-in session/JWT/API-key Rbac adapter or token
-  rotation is wired by default yet.
+  needed. Shared implementations are `RedisLoginLimiter` (`redis-auth`,
+  Lua + Redis time) and `PostgresLoginLimiter` (`postgres-auth`, hashed keys,
+  DB clock, per-account advisory lock); `examples/production` and the
+  `production` template use Redis when `REDIS_URL` is set and PostgreSQL
+  otherwise, and `examples/secure-api` supports `REDIS_URL`/`app_with_redis` for
+  shared sessions, refresh tokens, API keys, throttle, MFA challenges, and
+  recent-auth windows (TOTP factors/todos remain demo in-memory).
+- The optional MCP endpoint is read-only route/schema metadata and never
+  enforces handler authorization. `McpRbacAuthorizer` (facade feature
+  `mcp` + `auth`, the default `auth` feature) provides built-in API-key/JWT/
+  session authentication through `AuthService` plus explicit per-tool,
+  per-resource, per-prompt `Rbac`/scope permissions (`mcp:access`,
+  `mcp:tool:<name>`, `mcp:resource:<uri>`, `mcp:routes:hidden`, etc.) and emits
+  `mcp_access_allowed`/`mcp_access_denied` audit events when an audit sink is
+  attached; cookie-authenticated MCP POSTs require `X-CSRF-Token`. Hidden route
+  metadata is denied by default (`McpConfig::allow_hidden_routes(false)`):
+  `include_hidden=true` returns a tool error, hidden lookups appear missing,
+  and `sefir://routes` filters hidden routes. Setting
+  `allow_hidden_routes(true)` should be paired with a distinct
+  `mcp:routes:hidden` permission or custom policy. An optional shared static
+  bearer token (`McpConfig::bearer_token`) remains available with constant-time
+  comparison but has no per-user identity, expiry, or automatic rotation; rotate
+  it by redeploying. Without an authorizer or static token, anyone who can
+  reach `/mcp` sees non-hidden route metadata. Keep it local or protect it at
+  the edge/network layer, and leave it disabled in production unless
+  `allow_in_production(true)` is intentional. Desktop MCP client
+  interoperability is documented in `docs/mcp-client-compatibility.md`; only
+  the HTTP-level handshake is covered by CI.
 - `rust-mcp-server` is an optional third-party developer tool configured in
   the root and example `.mcp.json` files, not part of the Sefir runtime. It
   can run cargo/rustc/rustup commands (including dependency, toolchain, and
@@ -335,9 +360,12 @@ internet-facing hardened software:
   trusted MCP clients and restrict tools with `--disable-tool` when needed.
   Its optional `http` feature serves localhost without TLS or authentication.
 - The admin panel is a demo/reference template: accounts and stores are
-  in-memory, demo passwords are public, there is no recent-reauth gate for
-  issuing API keys or revoking sessions, there is no user CRUD/pagination, and
-  the UI copy is English. `sessionStorage` is readable by XSS just like any
+  in-memory and demo passwords are public. Admin API keys/session revocation/
+  MFA enrollment and user CRUD (`POST`/`PATCH`/`DELETE /admin/users` plus the
+  Users page dialogs) require recent re-authentication, have bounded
+  pagination, and self/last-admin guards; the UI supports English and Turkish
+  (`LocaleToggle`, persisted locale, locale-aware date formatting) but user
+  data remains demo-only in-memory persistence. `sessionStorage` is readable by XSS just like any
   SPA CSRF token; the strict CSP and React escaping reduce that risk, and the
   token alone cannot authenticate without the `HttpOnly` session cookie. Do
   not deploy the demo panel as a production admin console.
@@ -370,11 +398,16 @@ internet-facing hardened software:
   remain in-memory for self-contained tests.
   `purge_expired[_at]` methods remove expired sessions/refresh tokens/API keys
   in Redis and PostgreSQL (applications must schedule them). Async
-  `RecentAuthStore`/`LoginThrottle` traits have Redis implementations
-  (`RedisRecentAuth` with TTL/expiry values, `RedisLoginLimiter` with Lua +
-  Redis server time, hashed normalized account keys, key TTL, lockout-expiry
-  reset, and success clearing); `examples/secure-api` still uses the in-memory
-  implementations. `FileAuditSink` is a durable tamper-evident single-file
+  `RecentAuthStore`/`LoginThrottle`/`MfaChallengeStore` traits have Redis and
+  PostgreSQL implementations (`RedisRecentAuth`, `RedisLoginLimiter`,
+  `RedisMfaChallengeStore`; `PostgresRecentAuth`, `PostgresLoginLimiter`,
+  `PostgresMfaChallengeStore`) with hashed keys, DB/Redis-time lockouts,
+  reset-on-expiry/success, atomic challenge consumption, capacity bounds, and
+  expiry purge. `ensure_auth_schema` uses a transaction advisory lock so
+  concurrent starts do not race catalog creation; the production cleanup task
+  purges expired Postgres recent-auth/throttle/MFA rows. `examples/secure-api`
+  uses shared Redis stores when `REDIS_URL` is set and in-memory stores
+  otherwise; admin TOTP factors/todos remain process-local demo data. `FileAuditSink` is a durable tamper-evident single-file
   sink (one writer process per file; tail anchor externally for truncation
   detection; rotate by starting a new file/key); `MemoryAuditSink` is for
   tests/demos, and no batched/remote audit collector ships yet.
@@ -398,18 +431,32 @@ internet-facing hardened software:
   that do not append/sanitize forwarding headers can weaken these guarantees,
   so only controlled proxies may be listed. The Redis rate limiter requires a
   reachable, authenticated (via URL/ACL) Redis instance and has an opt-in live Redis integration test run in CI.
-- Multipart uploads are parsed into bounded in-memory fields: `MultipartLimits`
-  defaults to 32 parts, 128-byte field names, 255-byte filenames, 64 KiB text
-  parts, 8 MiB file parts, and 16 MiB decoded total, with the raw body still
-  capped by the body-limit layer (2 MiB default or route `body_limit`). Disk
-  spooling, per-part streaming handlers, content/MIME validation, filename
-  sanitization, and malware scanning remain application responsibilities. The
-  complete fail-closed production profile (arbitrary config-secret checks,
-  banned debug settings) is still pending. There is no request decompression,
-  so compressed-body attacks are not yet a reachable path. Default in-memory
-  auth stores are dev-only; `examples/production` uses PostgreSQL auth stores,
-  durable file audit, and scheduled cleanup, while `examples/secure-api` stays
-  in-memory for self-contained tests.
+- Multipart uploads have two bounded extractors: `Multipart` keeps fields in
+  memory (`MultipartLimits` defaults: 32 parts, 128-byte field names, 255-byte
+  filenames, 64 KiB text, 8 MiB file, 16 MiB total); `SpooledMultipart` streams
+  file parts to `0600` temporary files under configurable storage with the same
+  defaults and removes them on drop unless persisted. The raw body is still
+  capped by the body-limit layer (2 MiB default or route `body_limit`).
+  `sanitize_file_name`, `detect_file_kind`, and `validate_upload_content` help
+  reject path-like names and MIME/magic mismatches (`422`), but malware
+  scanning, final storage path authorization, crash-time temp cleanup, and
+  content policy remain application/operator responsibilities. Request
+  decompression is intentionally unsupported: non-identity `Content-Encoding`
+  (including compressed uploads) is rejected with `415
+  unsupported_content_encoding`, removing decompression-bomb exposure. The
+  preflight covers `DebugSettings` (echo internal errors, log request bodies,
+  expose database errors, allow insecure transport), readiness-detail exposure,
+  and non-HTTPS OTLP endpoints; use `redact_config_json` for diagnostics and
+  verify application-specific config manually. Default in-memory auth stores
+  are dev-only; `examples/production` uses PostgreSQL auth stores, durable file
+  audit, and scheduled cleanup, while `examples/secure-api` uses in-memory
+  stores unless `REDIS_URL` is set for shared Redis stores. OpenTelemetry
+  (`otel` feature) exports OTLP/HTTP JSON metrics and spans to the configured
+  collector (no built-in exporter auth headers/mTLS; use a local collector
+  sidecar). Custom metric series are capped at 10,000 with a dropped counter;
+  label values are truncated to 256 chars. Never log authorization headers,
+  cookies, tokens, request bodies, or config secrets; span attributes contain
+  only HTTP method/status.
 - `SafeHttpClient` is optional (`client` feature), supports only `get` and
   `post_json`, and does not yet pool connections or support custom headers.
   `allow_private_networks(true)` and `allow_http(true)` disable core SSRF

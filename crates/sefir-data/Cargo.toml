@@ -19,12 +19,15 @@ workspace = true
 default = ["postgres"]
 # Compatibility alias: SeaORM's PostgreSQL backend is built in below.
 postgres = []
+# Redis-backed shared idempotency store for multi-instance deployments.
+redis = ["dep:redis"]
 
 [dependencies]
 async-trait = "0.1.92"
 axum.workspace = true
 base64 = "0.23.1"
 http.workspace = true
+redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager", "script"], optional = true }
 sea-orm = { version = "1.1.20", default-features = false, features = ["macros", "runtime-tokio-rustls", "sqlx-postgres"] }
 sefir-core.workspace = true
 serde.workspace = true

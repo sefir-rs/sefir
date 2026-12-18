@@ -51,45 +51,60 @@
 mod app;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+#[cfg(all(feature = "mcp", feature = "auth"))]
+mod mcp_auth;
 mod test_client;
 
 pub use app::{App, ProductionConfigError};
 #[cfg(feature = "mcp")]
-pub use mcp::{McpAuthorizer, McpConfig};
+pub use mcp::{McpAuthorizer, McpConfig, McpOperation};
+#[cfg(all(feature = "mcp", feature = "auth"))]
+pub use mcp_auth::{MCP_BASE_PERMISSION, MCP_HIDDEN_ROUTES_PERMISSION, McpRbacAuthorizer};
+#[cfg(feature = "audit-forward")]
+pub use sefir_auth::HttpAuditForwarder;
 #[cfg(feature = "auth")]
 pub use sefir_auth::{
     API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, Argon2Calibration, AuditAction,
-    AuditEvent, AuditFileReport, AuditOutcome, AuditSink, AuthContext, AuthError, AuthMethod,
-    AuthService, AuthUser, CSRF_HEADER, DecodingKey, EncodingKey, FileAuditSink, IssuedApiKey,
-    IssuedMfaChallenge, IssuedRefreshToken, IssuedSession, IssuedSessionTokens, JwtAlgorithm,
-    JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, LinkedRefreshRotation, LoginDecision,
-    LoginLimiter, LoginLimiterConfig, LoginThrottle, MemoryApiKeyStore, MemoryAuditSink,
+    AuditBatchConfig, AuditBatchForwarder, AuditBatchReport, AuditBatchWorker, AuditEvent,
+    AuditFileReport, AuditOutcome, AuditSink, AuthContext, AuthError, AuthMethod, AuthService,
+    AuthUser, BatchedAuditSink, CSRF_HEADER, DecodingKey, EncodingKey, FileAuditSink,
+    FileSecretKeyProvider, IssuedApiKey, IssuedMfaChallenge, IssuedRefreshToken, IssuedSession,
+    IssuedSessionTokens, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier,
+    LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig, LoginThrottle,
+    MemoryApiKeyStore, MemoryAuditSink, MemoryMfaChallengeStore, MemoryMfaFactorStore,
     MemoryRefreshTokenStore, MemorySessionStore, MfaChallenge, MfaChallengeConfig,
-    MfaChallengeManager, NoopAuditSink, OptionalAuthUser, PasswordHasher, Rbac, RecentAuth,
-    RecentAuthStore, RecoveryCodes, RefreshConfig, RefreshRotation, RefreshTokenManager,
-    RefreshTokenRecord, RefreshTokenStore, SessionConfig, SessionManager, SessionRecord,
-    SessionStore, TokenClaims, TotpAlgorithm, TotpConfig, TotpEnrollment, TotpSecretCipher,
+    MfaChallengeManager, MfaChallengeService, MfaChallengeStore, MfaFactorRecord, MfaFactorService,
+    MfaFactorStore, MfaFactorVerification, NoopAuditSink, OptionalAuthUser, PasswordHasher, Rbac,
+    RecentAuth, RecentAuthStore, RecoveryCodes, RefreshConfig, RefreshRotation,
+    RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig, SessionManager,
+    SessionRecord, SessionStore, SpoolingAuditForwarder, TokenClaims, TotpAlgorithm, TotpConfig,
+    TotpEnrollment, TotpSecretCipher, TotpSecretProtector, VersionedKey, VersionedTotpCipher,
     enroll_totp, find_recovery_code, generate_totp, verify_totp,
 };
 #[cfg(feature = "postgres-auth")]
 pub use sefir_auth::{
-    AUTH_SCHEMA_SQL, PostgresApiKeyStore, PostgresRefreshTokenStore, PostgresSessionStore,
+    AUTH_SCHEMA_SQL, PostgresApiKeyStore, PostgresLoginLimiter, PostgresMfaChallengeStore,
+    PostgresMfaFactorStore, PostgresRecentAuth, PostgresRefreshTokenStore, PostgresSessionStore,
     ensure_auth_schema,
 };
 #[cfg(feature = "oidc")]
 pub use sefir_auth::{
-    Audience, IdTokenClaims, OidcAuthorization, OidcClient, OidcClientBuilder, OidcError,
-    OidcIdentity, OidcLoginTransaction, OidcProviderMetadata,
+    Audience, IdTokenClaims, MemoryOidcTransactionStore, OidcAuthorization, OidcCallback,
+    OidcClient, OidcClientBuilder, OidcError, OidcIdentity, OidcLoginTransaction,
+    OidcProviderMetadata, OidcTransactionStore, parse_oidc_callback,
 };
 #[cfg(feature = "redis-auth")]
 pub use sefir_auth::{
-    RedisApiKeyStore, RedisLoginLimiter, RedisRecentAuth, RedisRefreshTokenStore, RedisSessionStore,
+    RedisApiKeyStore, RedisLoginLimiter, RedisMfaChallengeStore, RedisRecentAuth,
+    RedisRefreshTokenStore, RedisSessionStore,
 };
 pub use sefir_core::{
-    ApiError, ApiResult, ConfigError, FieldError, Json, Method, Multipart, MultipartField,
-    MultipartLimits, NoContent, PROBLEM_TYPE_BASE, Path, ProblemDetails, Query, Schema, Secret,
-    SefirState, State, Validate, Validated, ValidationErrors, is_valid_email, problem_type_uri,
-    routes,
+    ApiError, ApiResult, ConfigError, DebugSettings, FieldError, FileKind, Json, Method, Multipart,
+    MultipartField, MultipartLimits, NoContent, PROBLEM_TYPE_BASE, Path, ProblemDetails, Query,
+    Schema, Secret, SefirState, SpooledField, SpooledFieldValue, SpooledFile, SpooledMultipart,
+    SpooledMultipartConfig, State, Validate, Validated, ValidationErrors, detect_file_kind,
+    is_valid_email, problem_type_uri, redact_config_json, routes, sanitize_file_name,
+    validate_upload_content,
 };
 #[cfg(feature = "data")]
 pub use sefir_data::{
@@ -99,6 +114,11 @@ pub use sefir_data::{
 pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
 #[cfg(feature = "observe")]
 pub use sefir_observe::{HealthCheck, HealthRegistry, HealthReport, Metrics, ObserveConfig};
+#[cfg(feature = "otel")]
+pub use sefir_observe::{
+    OtelConfig, OtelError, OtelExportReport, OtelExporter, OtelTraceBuffer, TraceContext,
+    export_once, otel_trace_middleware,
+};
 #[cfg(feature = "redis")]
 pub use sefir_security::RedisRateLimit;
 pub use sefir_security::{
@@ -107,39 +127,55 @@ pub use sefir_security::{
 };
 #[cfg(feature = "client")]
 pub use sefir_security::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_ip};
+pub use serde_json;
 
 /// The items most applications import with `use sefir::prelude::*;`.
 pub mod prelude {
     pub use crate::{App, routes};
+    #[cfg(all(feature = "mcp", feature = "auth"))]
+    pub use crate::{MCP_BASE_PERMISSION, MCP_HIDDEN_ROUTES_PERMISSION, McpRbacAuthorizer};
     #[cfg(feature = "mcp")]
-    pub use crate::{McpAuthorizer, McpConfig};
+    pub use crate::{McpAuthorizer, McpConfig, McpOperation};
+    #[cfg(feature = "audit-forward")]
+    pub use sefir_auth::HttpAuditForwarder;
     #[cfg(feature = "auth")]
     pub use sefir_auth::{
-        ApiKeyManager, ApiKeyRecord, Argon2Calibration, AuditAction, AuditEvent, AuditFileReport,
-        AuditOutcome, AuditSink, AuthMethod, AuthService, AuthUser, CSRF_HEADER, EncodingKey,
-        FileAuditSink, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier,
-        LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig, LoginThrottle,
-        MemoryApiKeyStore, MemoryAuditSink, MemoryRefreshTokenStore, MemorySessionStore,
-        MfaChallengeConfig, MfaChallengeManager, OptionalAuthUser, PasswordHasher, Rbac,
-        RecentAuth, RecentAuthStore, RecoveryCodes, RefreshConfig, RefreshRotation,
-        RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig, SessionManager,
-        SessionRecord, SessionStore, TotpAlgorithm, TotpConfig, TotpEnrollment, TotpSecretCipher,
-        enroll_totp, find_recovery_code, generate_totp, verify_totp,
+        ApiKeyManager, ApiKeyRecord, Argon2Calibration, AuditAction, AuditBatchConfig,
+        AuditBatchForwarder, AuditBatchReport, AuditBatchWorker, AuditEvent, AuditFileReport,
+        AuditOutcome, AuditSink, AuthMethod, AuthService, AuthUser, BatchedAuditSink, CSRF_HEADER,
+        EncodingKey, FileAuditSink, FileSecretKeyProvider, JwtAlgorithm, JwtConfig, JwtIssuer,
+        JwtIssuerConfig, JwtVerifier, LinkedRefreshRotation, LoginDecision, LoginLimiter,
+        LoginLimiterConfig, LoginThrottle, MemoryApiKeyStore, MemoryAuditSink,
+        MemoryMfaChallengeStore, MemoryMfaFactorStore, MemoryRefreshTokenStore, MemorySessionStore,
+        MfaChallengeConfig, MfaChallengeManager, MfaChallengeService, MfaChallengeStore,
+        MfaFactorRecord, MfaFactorService, MfaFactorStore, MfaFactorVerification, OptionalAuthUser,
+        PasswordHasher, Rbac, RecentAuth, RecentAuthStore, RecoveryCodes, RefreshConfig,
+        RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig,
+        SessionManager, SessionRecord, SessionStore, SpoolingAuditForwarder, TotpAlgorithm,
+        TotpConfig, TotpEnrollment, TotpSecretCipher, TotpSecretProtector, VersionedKey,
+        VersionedTotpCipher, enroll_totp, find_recovery_code, generate_totp, verify_totp,
     };
     #[cfg(feature = "oidc")]
-    pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};
+    pub use sefir_auth::{
+        MemoryOidcTransactionStore, OidcCallback, OidcClient, OidcError, OidcLoginTransaction,
+        OidcTransactionStore, parse_oidc_callback,
+    };
     #[cfg(feature = "postgres-auth")]
     pub use sefir_auth::{
-        PostgresApiKeyStore, PostgresRefreshTokenStore, PostgresSessionStore, ensure_auth_schema,
+        PostgresApiKeyStore, PostgresLoginLimiter, PostgresMfaChallengeStore,
+        PostgresMfaFactorStore, PostgresRecentAuth, PostgresRefreshTokenStore,
+        PostgresSessionStore, ensure_auth_schema,
     };
     #[cfg(feature = "redis-auth")]
     pub use sefir_auth::{
-        RedisApiKeyStore, RedisLoginLimiter, RedisRecentAuth, RedisRefreshTokenStore,
-        RedisSessionStore,
+        RedisApiKeyStore, RedisLoginLimiter, RedisMfaChallengeStore, RedisRecentAuth,
+        RedisRefreshTokenStore, RedisSessionStore,
     };
     pub use sefir_core::{
-        ApiError, ApiResult, ConfigError, Json, Multipart, MultipartField, MultipartLimits,
-        NoContent, Path, Query, Schema, Secret, State, Validate, Validated,
+        ApiError, ApiResult, ConfigError, DebugSettings, FileKind, Json, Multipart, MultipartField,
+        MultipartLimits, NoContent, Path, Query, Schema, Secret, SpooledField, SpooledFieldValue,
+        SpooledFile, SpooledMultipart, SpooledMultipartConfig, State, Validate, Validated,
+        detect_file_kind, redact_config_json, sanitize_file_name, validate_upload_content,
     };
     #[cfg(feature = "data")]
     pub use sefir_data::{
@@ -149,6 +185,8 @@ pub mod prelude {
     pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
     #[cfg(feature = "observe")]
     pub use sefir_observe::{HealthCheck, HealthRegistry, HealthReport, Metrics, ObserveConfig};
+    #[cfg(feature = "otel")]
+    pub use sefir_observe::{OtelConfig, OtelExporter, TraceContext};
     #[cfg(feature = "redis")]
     pub use sefir_security::RedisRateLimit;
     #[cfg(feature = "client")]
@@ -157,6 +195,7 @@ pub mod prelude {
         ClientIp, Cors, HeaderPolicy, Hsts, RateLimit, RateLimitDecision, RateLimitError,
         RateLimiter, Security,
     };
+    pub use serde_json;
 }
 
 /// In-memory test utilities.

@@ -22,6 +22,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../co
 import { Skeleton } from "../components/ui/skeleton";
 import { fetchAudit, fetchSummary } from "../lib/api";
 import { formatRelative } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { useRequest } from "../lib/use-request";
 import type { PageKey } from "../types";
 
@@ -100,6 +101,7 @@ function ActionIcon({ action }: { action: string }) {
 }
 
 export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => void }) {
+  const { t } = useI18n();
   const summary = useRequest(fetchSummary);
   const audit = useRequest(() => fetchAudit({ limit: 8 }));
 
@@ -121,8 +123,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
   return (
     <>
       <PageHeader
-        title="Overview"
-        description="Workspace activity and security posture at a glance."
+        title={t("Overview")}
+        description={t("Workspace activity and security posture at a glance.")}
         actions={
           <Button
             variant="outline"
@@ -134,7 +136,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
             disabled={summary.loading || audit.loading}
           >
             <RefreshCw className={summary.loading ? "animate-spin" : ""} />
-            Refresh
+            {t("Refresh")}
           </Button>
         }
       />
@@ -160,30 +162,34 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
         ) : (
           <>
             <StatCard
-              label="Users"
+              label={t("Users")}
               value={data.users}
-              hint={`${data.mfaEnrolledUsers} of ${data.users} enrolled in MFA`}
+              hint={t("{enrolled} of {users} enrolled in MFA", { enrolled: data.mfaEnrolledUsers, users: data.users })}
               icon={<Users />}
               tone="orange"
             />
             <StatCard
-              label="Active sessions"
+              label={t("Active sessions")}
               value={data.activeSessions}
-              hint={`${data.totalSessions} total sessions tracked`}
+              hint={t("{count} total sessions tracked", { count: data.totalSessions })}
               icon={<Activity />}
               tone="cyan"
             />
             <StatCard
-              label="Refresh tokens"
+              label={t("Refresh tokens")}
               value={data.activeRefreshTokens}
-              hint={`${data.refreshFamilies} ${data.refreshFamilies === 1 ? "family" : "families"} · ${data.revokedRefreshTokens} revoked`}
+              hint={t("{families} {familyLabel} · {revoked} revoked", {
+                families: data.refreshFamilies,
+                familyLabel: t(data.refreshFamilies === 1 ? "family" : "families"),
+                revoked: data.revokedRefreshTokens,
+              })}
               icon={<RefreshCcw />}
               tone="amber"
             />
             <StatCard
-              label="API keys"
+              label={t("API keys")}
               value={data.apiKeys}
-              hint={`${data.todos} todos in the demo workspace`}
+              hint={t("{count} todos in the demo workspace", { count: data.todos })}
               icon={<KeyRound />}
               tone="violet"
             />
@@ -195,11 +201,11 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
         <Card className="xl:col-span-2">
           <CardHeader className="flex-row items-start justify-between gap-4 pb-4">
             <div>
-              <CardTitle>Recent activity</CardTitle>
-              <CardDescription>Latest authentication and admin events.</CardDescription>
+              <CardTitle>{t("Recent activity")}</CardTitle>
+              <CardDescription>{t("Latest authentication and admin events.")}</CardDescription>
             </div>
             <Button variant="ghost" size="sm" onClick={() => onNavigate("audit")}>
-              View all
+              {t("View all")}
               <ArrowRight />
             </Button>
           </CardHeader>
@@ -226,8 +232,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
             ) : recent.length === 0 ? (
               <EmptyState
                 icon={<ScrollText />}
-                title="No audit events yet"
-                description="Sign-ins, MFA steps, and admin changes will appear here."
+                title={t("No audit events yet")}
+                description={t("Sign-ins, MFA steps, and admin changes will appear here.")}
                 className="border-t"
               />
             ) : (
@@ -274,8 +280,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle>Security posture</CardTitle>
-              <CardDescription>Live counts from the in-memory demo stores.</CardDescription>
+              <CardTitle>{t("Security posture")}</CardTitle>
+              <CardDescription>{t("Live counts from the in-memory demo stores.")}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-5 pt-0">
               {loading || !data ? (
@@ -291,20 +297,20 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
                 <>
                   <div>
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-muted-foreground">MFA coverage</span>
+                      <span className="text-muted-foreground">{t("MFA coverage")}</span>
                       <span className="font-medium tabular-nums">
                         {data.mfaEnrolledUsers}/{data.users}
                       </span>
                     </div>
                     <ProgressBar value={mfaPercent} tone="orange" />
                     <p className="mt-1.5 text-xs text-muted-foreground">
-                      {mfaPercent}% of accounts have TOTP enabled
+                      {t("{percent}% of accounts have TOTP enabled", { percent: mfaPercent })}
                     </p>
                   </div>
 
                   <div>
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-muted-foreground">Active sessions</span>
+                      <span className="text-muted-foreground">{t("Active sessions")}</span>
                       <span className="font-medium tabular-nums">
                         {data.activeSessions}/{data.totalSessions}
                       </span>
@@ -314,23 +320,25 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
 
                   <div>
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-muted-foreground">Refresh token health</span>
+                      <span className="text-muted-foreground">{t("Refresh token health")}</span>
                       <span className="font-medium tabular-nums">
                         {refreshPercent}%
                       </span>
                     </div>
                     <ProgressBar value={refreshPercent} tone="amber" />
                     <p className="mt-1.5 text-xs text-muted-foreground">
-                      {data.revokedRefreshTokens} revoked tokens across {data.refreshFamilies}{" "}
-                      {data.refreshFamilies === 1 ? "family" : "families"}
+                      {t("{revoked} revoked tokens across {families} {familyLabel}", {
+                        revoked: data.revokedRefreshTokens,
+                        families: data.refreshFamilies,
+                        familyLabel: t(data.refreshFamilies === 1 ? "family" : "families"),
+                      })}
                     </p>
                   </div>
 
                   <div className="flex items-start gap-2.5 rounded-lg border bg-muted/35 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
                     <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-primary" />
                     <span>
-                      Suspicious refresh reuse automatically revokes the token family and linked
-                      sessions.
+                      {t("Suspicious refresh reuse automatically revokes the token family and linked sessions.")}
                     </span>
                   </div>
                 </>
@@ -340,8 +348,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
 
           <Card>
             <CardHeader>
-              <CardTitle>Developer resources</CardTitle>
-              <CardDescription>Inspect the generated API surface.</CardDescription>
+              <CardTitle>{t("Developer resources")}</CardTitle>
+              <CardDescription>{t("Inspect the generated API surface.")}</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-2 pt-0">
               <a
@@ -351,7 +359,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
                 className="flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm transition-colors hover:bg-accent"
               >
                 <BookOpen className="size-4 text-primary" />
-                <span className="font-medium">Scalar API docs</span>
+                <span className="font-medium">{t("Scalar API docs")}</span>
                 <ArrowRight className="ml-auto size-3.5 text-muted-foreground" />
               </a>
               <a
@@ -361,7 +369,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
                 className="flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm transition-colors hover:bg-accent"
               >
                 <FileJson className="size-4 text-primary" />
-                <span className="font-medium">OpenAPI 3.1 schema</span>
+                <span className="font-medium">{t("OpenAPI 3.1 schema")}</span>
                 <ArrowRight className="ml-auto size-3.5 text-muted-foreground" />
               </a>
             </CardContent>

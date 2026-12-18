@@ -49,6 +49,16 @@ pub enum AuditAction {
     Reauthenticated,
     /// A recent re-authentication attempt failed.
     ReauthenticationFailed,
+    /// An authenticated principal was allowed to use the MCP endpoint.
+    McpAccessAllowed,
+    /// An MCP request was denied by authentication or permission policy.
+    McpAccessDenied,
+    /// An administrator created a user account.
+    UserCreated,
+    /// An administrator updated a user account.
+    UserUpdated,
+    /// An administrator deleted a user account.
+    UserDeleted,
 }
 
 impl AuditAction {
@@ -75,6 +85,11 @@ impl AuditAction {
             Self::ApiKeyRevoked => "api_key_revoked",
             Self::Reauthenticated => "reauthenticated",
             Self::ReauthenticationFailed => "reauthentication_failed",
+            Self::McpAccessAllowed => "mcp_access_allowed",
+            Self::McpAccessDenied => "mcp_access_denied",
+            Self::UserCreated => "user_created",
+            Self::UserUpdated => "user_updated",
+            Self::UserDeleted => "user_deleted",
         }
     }
 }
@@ -309,6 +324,11 @@ mod tests {
                 AuditAction::ReauthenticationFailed,
                 "reauthentication_failed",
             ),
+            (AuditAction::McpAccessAllowed, "mcp_access_allowed"),
+            (AuditAction::McpAccessDenied, "mcp_access_denied"),
+            (AuditAction::UserCreated, "user_created"),
+            (AuditAction::UserUpdated, "user_updated"),
+            (AuditAction::UserDeleted, "user_deleted"),
         ];
         for (action, expected) in cases {
             assert_eq!(action.as_str(), expected);

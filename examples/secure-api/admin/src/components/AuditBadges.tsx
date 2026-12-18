@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
 import { humanAction } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import type { BadgeProps } from "./ui/badge";
 import { Badge } from "./ui/badge";
 
@@ -35,17 +36,18 @@ export function ActionBadge({ action }: { action: string }) {
 }
 
 export function OutcomeBadge({ outcome }: { outcome: string }): ReactElement {
+  const { t } = useI18n();
   let variant: NonNullable<BadgeProps["variant"]> = "muted";
   let label = humanAction(outcome);
   if (outcome === "success") {
     variant = "success";
-    label = "Success";
+    label = t("Success");
   } else if (outcome === "failure") {
     variant = "destructive";
-    label = "Failure";
+    label = t("Failure");
   } else if (outcome === "denied") {
     variant = "warning";
-    label = "Denied";
+    label = t("Denied");
   }
   return <Badge variant={variant}>{label}</Badge>;
 }

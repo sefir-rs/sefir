@@ -184,7 +184,28 @@ impl AuthService {
     ///
     /// Returns client-safe [`ApiError`] values as described above.
     pub async fn authenticate(&self, parts: &mut Parts) -> Result<Option<AuthContext>, ApiError> {
-        if let Some(value) = parts.headers.get(header::AUTHORIZATION) {
+        self.authenticate_headers(&parts.method, &parts.headers)
+            .await
+    }
+
+    /// Authenticates a request from an explicit HTTP method and headers.
+    ///
+    /// This is the header-only counterpart of [`AuthService::authenticate`]
+    /// used by middleware and custom integration points (such as an MCP
+    /// authorizer) that do not own a full request `Parts`. Unsafe methods still
+    /// require a valid `X-CSRF-Token` when the caller authenticates with a
+    /// session cookie.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same client-safe [`ApiError`] values as
+    /// [`AuthService::authenticate`].
+    pub async fn authenticate_headers(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Result<Option<AuthContext>, ApiError> {
+        if let Some(value) = headers.get(header::AUTHORIZATION) {
             let Ok(value) = value.to_str() else {
                 self.record(
                     AuditAction::AuthenticationFailed,
@@ -312,7 +333,7 @@ impl AuthService {
         let Some(sessions) = &self.sessions else {
             return Ok(None);
         };
-        let Some(token) = sessions.extract_token(&parts.headers) else {
+        let Some(token) = sessions.extract_token(headers) else {
             return Ok(None);
         };
         let record = match sessions.authenticate(&token).await {
@@ -339,8 +360,8 @@ impl AuthService {
             }
         };
 
-        if requires_csrf(&parts.method) {
-            let presented = single_header(&parts.headers, CSRF_HEADER);
+        if requires_csrf(method) {
+            let presented = single_header(headers, CSRF_HEADER);
             if !presented.is_some_and(|token| sessions.verify_csrf(&record, token)) {
                 self.record(
                     AuditAction::CsrfFailed,

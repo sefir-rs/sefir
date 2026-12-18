@@ -28,6 +28,8 @@ redis-store = ["dep:redis"]
 sea-orm-store = ["dep:sefir-data"]
 # Deprecated compatibility alias for `sea-orm-store`.
 sqlx-store = ["sea-orm-store"]
+# HTTP batched audit forwarding using the SSRF-safe client.
+audit-forward = ["dep:sefir-security"]
 
 [dependencies]
 argon2 = "0.6.0"

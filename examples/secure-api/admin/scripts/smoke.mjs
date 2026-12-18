@@ -41,6 +41,28 @@ try {
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForSelector("text=Recent activity", { timeout: 10_000 });
 
+  // Locale toggle: Turkish then back to English.
+  await page.getByRole("button", { name: /Switch language/ }).click();
+  await page.waitForSelector("text=Son etkinlik", { timeout: 10_000 });
+  await page.getByRole("button", { name: /Dili değiştir/ }).click();
+  await page.waitForSelector("text=Recent activity", { timeout: 10_000 });
+
+  // Admin user CRUD through the Users page dialogs and re-auth confirm flow.
+  await page.getByRole("button", { name: "Users", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create user" }).first().click();
+  const createdUser = `smoke-${Date.now().toString().slice(-8)}`;
+  await page.locator("#user-username").fill(createdUser);
+  await page.locator("#user-password").fill("temporary-password");
+  await page.getByRole("dialog").getByRole("button", { name: "Create user" }).click();
+  await page.waitForSelector("text=Confirm it's you", { timeout: 10_000 });
+  await page.locator("#reauth-password").fill("admin-demo-password");
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await page.waitForSelector(`text=${createdUser}`, { timeout: 10_000 });
+  const userRow = page.locator("tr", { hasText: createdUser });
+  await userRow.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("button", { name: "Delete user", exact: true }).click();
+  await page.waitForSelector(`text=${createdUser}`, { state: "detached", timeout: 10_000 });
+
   for (const label of ["Users", "Sessions", "Refresh tokens", "Audit log"]) {
     await page.getByRole("button", { name: label, exact: true }).first().click();
     await page.waitForTimeout(300);
@@ -54,10 +76,7 @@ try {
   await page.locator("input[type=checkbox]").first().check();
   await page.locator("#key-scopes").fill("todos:read");
   await page.getByRole("button", { name: "Create key", exact: true }).click();
-  // Sensitive admin mutations require recent re-authentication.
-  await page.waitForSelector("text=Confirm it's you", { timeout: 10_000 });
-  await page.locator("#reauth-password").fill("admin-demo-password");
-  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  // Recent re-authentication was completed during the user CRUD flow above.
   await page.waitForSelector("text=API key created", { timeout: 10_000 });
   const rawKey = await page.locator("code").first().textContent();
   if (!rawKey?.startsWith("sfk_")) {

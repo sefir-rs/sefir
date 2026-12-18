@@ -14,6 +14,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use totp_rs::{Algorithm, Builder, Secret as TotpSecret};
 
 use crate::crypto::{constant_time_eq, random_hex, random_token, sha256_token};
@@ -387,7 +389,7 @@ impl fmt::Debug for IssuedMfaChallenge {
 }
 
 /// Verified metadata of a consumed MFA challenge.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MfaChallenge {
     /// Subject that completed password verification.
     pub subject: String,
@@ -567,6 +569,279 @@ fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Async storage backend for single-use MFA challenge tokens.
+///
+/// Implementations store only the SHA-256 `token_hash` and challenge metadata,
+/// enforce expiry, and make [`Self::insert`] capacity-bounded and
+/// [`Self::consume`] atomic (delete-and-return), so a token can be consumed at
+/// most once even across concurrent instances. Timestamps are Unix seconds.
+#[async_trait]
+pub trait MfaChallengeStore: Send + Sync {
+    /// Stores a new challenge unless capacity is exhausted or the token hash
+    /// already exists. Expired entries should be pruned before the capacity
+    /// check so the cap applies to live challenges.
+    async fn insert(
+        &self,
+        token_hash: &str,
+        challenge: MfaChallenge,
+        now_secs: u64,
+    ) -> Result<(), AuthError>;
+
+    /// Atomically removes and returns the challenge for `token_hash` when it
+    /// exists and has not expired at `now_secs`.
+    async fn consume(
+        &self,
+        token_hash: &str,
+        now_secs: u64,
+    ) -> Result<Option<MfaChallenge>, AuthError>;
+
+    /// Returns the number of unexpired pending challenges.
+    async fn pending_count(&self, now_secs: u64) -> Result<usize, AuthError>;
+
+    /// Deletes challenges expired at or before `now_secs`, returning how many
+    /// rows/keys were removed.
+    async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError>;
+}
+
+/// Process-local [`MfaChallengeStore`] with a bounded pending table.
+#[derive(Debug)]
+pub struct MemoryMfaChallengeStore {
+    pending: Mutex<HashMap<String, MfaChallenge>>,
+    max_pending: usize,
+}
+
+impl Default for MemoryMfaChallengeStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemoryMfaChallengeStore {
+    /// Creates a store bounded to 100,000 live pending challenges.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_max_pending(MAX_PENDING_CHALLENGES)
+    }
+
+    /// Creates a store with an explicit pending-challenge capacity.
+    #[must_use]
+    pub fn with_max_pending(max_pending: usize) -> Self {
+        Self {
+            pending: Mutex::new(HashMap::new()),
+            max_pending,
+        }
+    }
+}
+
+#[async_trait]
+impl MfaChallengeStore for MemoryMfaChallengeStore {
+    async fn insert(
+        &self,
+        token_hash: &str,
+        challenge: MfaChallenge,
+        now_secs: u64,
+    ) -> Result<(), AuthError> {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.retain(|_, entry| entry.expires_at > now_secs);
+        if pending.len() >= self.max_pending {
+            return Err(AuthError::Mfa(
+                "too many pending MFA challenges; retry later".to_owned(),
+            ));
+        }
+        if pending.contains_key(token_hash) {
+            return Err(AuthError::Store(
+                "MFA challenge token hash already exists".to_owned(),
+            ));
+        }
+        pending.insert(token_hash.to_owned(), challenge);
+        Ok(())
+    }
+
+    async fn consume(
+        &self,
+        token_hash: &str,
+        now_secs: u64,
+    ) -> Result<Option<MfaChallenge>, AuthError> {
+        let challenge = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(token_hash);
+        Ok(challenge.filter(|entry| entry.expires_at > now_secs))
+    }
+
+    async fn pending_count(&self, now_secs: u64) -> Result<usize, AuthError> {
+        Ok(self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|entry| entry.expires_at > now_secs)
+            .count())
+    }
+
+    async fn purge_expired_at(&self, now_secs: u64) -> Result<usize, AuthError> {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = pending.len();
+        pending.retain(|_, entry| entry.expires_at > now_secs);
+        Ok(before.saturating_sub(pending.len()))
+    }
+}
+
+/// Async single-use MFA challenge manager backed by any [`MfaChallengeStore`].
+///
+/// This is the shared/multi-instance counterpart of the synchronous
+/// [`MfaChallengeManager`]: it hashes raw tokens with SHA-256 before storage,
+/// applies the configured TTL, and returns redacted challenge output.
+#[derive(Clone)]
+pub struct MfaChallengeService {
+    config: Arc<MfaChallengeConfig>,
+    store: Arc<dyn MfaChallengeStore>,
+}
+
+impl fmt::Debug for MfaChallengeService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MfaChallengeService")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MfaChallengeService {
+    /// Creates a service over `store` with `config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Config`] when `ttl` is zero.
+    pub fn new(
+        store: Arc<dyn MfaChallengeStore>,
+        config: MfaChallengeConfig,
+    ) -> Result<Self, AuthError> {
+        if config.ttl.is_zero() {
+            return Err(AuthError::Config(
+                "MFA challenge ttl must be positive".to_owned(),
+            ));
+        }
+        Ok(Self {
+            config: Arc::new(config),
+            store,
+        })
+    }
+
+    /// Creates a service over a process-local memory store with the default
+    /// 5-minute TTL.
+    #[must_use]
+    pub fn in_memory(config: MfaChallengeConfig) -> Self {
+        // Config validation is delegated to `new`; the default TTL is always valid.
+        Self::new(Arc::new(MemoryMfaChallengeStore::new()), config)
+            .unwrap_or_else(|error| panic!("invalid MFA challenge config: {error}"))
+    }
+
+    /// Returns the active configuration.
+    #[must_use]
+    pub fn config(&self) -> &MfaChallengeConfig {
+        &self.config
+    }
+
+    /// Issues a challenge for `subject` using the current time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Rng`], [`AuthError::Mfa`] when capacity is full,
+    /// or [`AuthError::Store`] on backend failure.
+    pub async fn issue(
+        &self,
+        subject: impl Into<String>,
+        roles: Vec<String>,
+    ) -> Result<IssuedMfaChallenge, AuthError> {
+        self.issue_at(SystemTime::now(), subject, roles).await
+    }
+
+    /// Issues a challenge at an explicit time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Rng`], [`AuthError::Mfa`] when capacity is full,
+    /// or [`AuthError::Store`] on backend failure.
+    pub async fn issue_at(
+        &self,
+        now: SystemTime,
+        subject: impl Into<String>,
+        roles: Vec<String>,
+    ) -> Result<IssuedMfaChallenge, AuthError> {
+        let now_secs = unix_secs(now);
+        let token = random_token(32)?;
+        let token_hash = sha256_token(token.as_bytes());
+        let expires_at = now_secs.saturating_add(self.config.ttl.as_secs());
+        let challenge = MfaChallenge {
+            subject: subject.into(),
+            roles,
+            expires_at,
+        };
+        self.store.insert(&token_hash, challenge, now_secs).await?;
+        Ok(IssuedMfaChallenge {
+            token,
+            expires_at,
+            expires_in_secs: self.config.ttl.as_secs(),
+        })
+    }
+
+    /// Atomically consumes and returns a live challenge for `token` now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] when the backend fails.
+    pub async fn consume(&self, token: &str) -> Result<Option<MfaChallenge>, AuthError> {
+        self.consume_at(token, SystemTime::now()).await
+    }
+
+    /// Atomically consumes a challenge at an explicit time. Invalid,
+    /// unknown, and expired tokens return `Ok(None)` after removal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] when the backend fails.
+    pub async fn consume_at(
+        &self,
+        token: &str,
+        now: SystemTime,
+    ) -> Result<Option<MfaChallenge>, AuthError> {
+        if token.is_empty() || token.len() > 512 {
+            return Ok(None);
+        }
+        let token_hash = sha256_token(token.as_bytes());
+        let now_secs = unix_secs(now);
+        let challenge = self.store.consume(&token_hash, now_secs).await?;
+        Ok(challenge.filter(|entry| entry.expires_at > now_secs))
+    }
+
+    /// Returns the number of currently live pending challenges.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] when the backend fails.
+    pub async fn pending_count(&self) -> Result<usize, AuthError> {
+        self.store.pending_count(unix_secs(SystemTime::now())).await
+    }
+
+    /// Removes expired challenges now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] when the backend fails.
+    pub async fn purge_expired(&self) -> Result<usize, AuthError> {
+        self.store
+            .purge_expired_at(unix_secs(SystemTime::now()))
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -855,5 +1130,93 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn async_challenge_service_is_single_use_expiring_and_capacity_bounded() {
+        let store = Arc::new(MemoryMfaChallengeStore::with_max_pending(1));
+        let service = MfaChallengeService::new(
+            store,
+            MfaChallengeConfig {
+                ttl: Duration::from_secs(30),
+            },
+        )
+        .expect("service");
+        let start_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let start = UNIX_EPOCH + Duration::from_secs(start_secs);
+        let issued = service
+            .issue_at(start, "user-1", vec!["member".to_owned()])
+            .await
+            .expect("issue");
+        assert_eq!(issued.expires_at, start_secs + 30);
+        assert_eq!(issued.expires_in_secs, 30);
+        assert!(!format!("{issued:?}").contains(&issued.token));
+        assert!(matches!(
+            service
+                .issue_at(start, "user-2", vec!["member".to_owned()])
+                .await,
+            Err(AuthError::Mfa(_))
+        ));
+        assert_eq!(service.pending_count().await.expect("count"), 1);
+
+        assert!(
+            service
+                .consume_at("not-a-token", start)
+                .await
+                .expect("wrong")
+                .is_none()
+        );
+        let consumed = service
+            .consume_at(&issued.token, start + Duration::from_secs(1))
+            .await
+            .expect("consume")
+            .expect("challenge");
+        assert_eq!(consumed.subject, "user-1");
+        assert_eq!(consumed.roles, vec!["member".to_owned()]);
+        assert!(
+            service
+                .consume_at(&issued.token, start + Duration::from_secs(1))
+                .await
+                .expect("replay")
+                .is_none()
+        );
+        assert_eq!(service.pending_count().await.expect("count"), 0);
+
+        let expiring = service
+            .issue_at(start, "user-2", Vec::new())
+            .await
+            .expect("issue expiring");
+        assert!(
+            service
+                .consume_at(&expiring.token, start + Duration::from_secs(30))
+                .await
+                .expect("expired")
+                .is_none()
+        );
+        let expired = service
+            .issue_at(start, "user-3", Vec::new())
+            .await
+            .expect("issue expired");
+        let _ = expired;
+        // `pending_count` uses wall-clock time, so exercise store-level purge
+        // deterministically instead.
+        let store = MemoryMfaChallengeStore::with_max_pending(4);
+        store
+            .insert(
+                "a",
+                MfaChallenge {
+                    subject: "a".to_owned(),
+                    roles: Vec::new(),
+                    expires_at: 100,
+                },
+                10,
+            )
+            .await
+            .expect("insert");
+        assert_eq!(store.purge_expired_at(100).await.expect("purge"), 1);
+        assert_eq!(store.pending_count(10).await.expect("count"), 0);
     }
 }

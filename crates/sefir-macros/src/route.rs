@@ -252,7 +252,7 @@ fn collect_extractor_type(ty: &Type, docs: &mut ExtractorDocs) {
                 docs.request_body = first_type_argument(&segment.arguments).cloned();
             }
         }
-        "Multipart" => {
+        "Multipart" | "SpooledMultipart" => {
             docs.multipart = true;
         }
         "Path" => {

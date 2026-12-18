@@ -517,3 +517,28 @@ fn production_preflight_reports_insecure_auth_configuration() {
     );
     assert!(app.validate_production().is_ok());
 }
+
+#[test]
+fn debug_settings_are_refused_by_production_preflight() {
+    let settings = DebugSettings {
+        echo_internal_errors: true,
+        log_request_bodies: true,
+        expose_database_errors: true,
+        allow_insecure_transport: true,
+    };
+    let app = base_app()
+        .security(production_security())
+        .debug_settings(settings);
+    let issues = app.production_issues();
+    assert_eq!(
+        issues
+            .iter()
+            .filter(|issue| issue.contains("debug setting"))
+            .count(),
+        4,
+        "{issues:?}"
+    );
+    assert!(app.validate_production().is_err());
+    let clean = base_app().security(production_security());
+    assert!(clean.validate_production().is_ok());
+}

@@ -2,6 +2,7 @@ import { Moon, Sun } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "../lib/utils";
+import { useI18n } from "../lib/i18n";
 
 type Theme = "light" | "dark";
 
@@ -64,12 +65,13 @@ export function ThemeToggle({
   tone?: "default" | "dark";
 }) {
   const { theme, toggleTheme } = useTheme();
+  const { t } = useI18n();
   return (
     <button
       type="button"
       onClick={toggleTheme}
-      aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-      title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+      aria-label={theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme")}
+      title={theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme")}
       className={cn(
         "inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         tone === "dark"

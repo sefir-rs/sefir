@@ -4,8 +4,10 @@ A ready-to-customize admin console embedded in the `secure-api` example.
 
 - **UI kit:** React 19, Vite, TypeScript, Tailwind CSS v4, shadcn/ui-style
   components on Radix Dialog, and Lucide icons. Self-hosted (no CDN requests).
-- **Design:** responsive sidebar/topbar shell, light/dark themes, sign-in with
-  single-use MFA challenge step, overview cards, users, sessions,
+- **Design:** responsive sidebar/topbar shell, light/dark themes, English and
+  Turkish localization (`LocaleToggle`, persisted in `localStorage`, locale-
+  aware date/relative-time formatting), sign-in with single-use MFA challenge
+  step, overview cards, users (create/edit/delete dialogs), sessions,
   refresh-token families, API keys, and a filterable audit log.
 - **Served from Sefir:** the built bundle is committed in `dist/` and embedded
   in `examples/secure-api` (`include_str!`/`include_bytes!`), so
@@ -53,9 +55,10 @@ a running example server:
 npm run smoke
 ```
 
-It signs in as the demo admin, visits every page, creates and revokes an API
-key through the dialog flow, filters the audit log, toggles the theme, checks
-the mobile drawer, and signs out.
+It signs in as the demo admin, toggles English/Turkish, creates and deletes a
+user through the recent-auth-gated Users dialog flow, visits every page,
+creates and revokes an API key through the dialog flow, filters the audit log,
+toggles the theme, checks the mobile drawer, and signs out.
 
 ## Security notes
 
@@ -77,7 +80,7 @@ the mobile drawer, and signs out.
   Radix's modal scroll-lock injects an inline `<style>` element that a strict
   `style-src 'self'` CSP blocks (and no inline styles are used anywhere).
 - **Recent re-authentication:** sensitive mutations (API key create/revoke,
-  session revoke, refresh-family revoke) return `403 reauthentication_required`
+  session revoke, refresh-family revoke, user create/update/delete) return `403 reauthentication_required`
   until the session is freshly confirmed; the SPA opens a password dialog
   (and a second-factor step if the account has MFA) via `/auth/reauthenticate`
   and `/auth/reauthenticate/mfa`, then retries the original action. Read-only
@@ -86,7 +89,8 @@ the mobile drawer, and signs out.
   shown in a one-time dialog; list responses contain only public ids, roles,
   scopes, and timestamps (no hashes or raw keys). TOTP secrets are never
   exposed through admin endpoints. Admin actions (`session_revoked`,
-  `refresh_family_revoked`, `api_key_created`, `api_key_revoked`) are audited
+  `refresh_family_revoked`, `api_key_created`, `api_key_revoked`,
+  `user_created`, `user_updated`, `user_deleted`) are audited
   with the actor as `subject` and the public target id as `target`.
 - **Routing:** the SPA uses hash routes (`/admin#/sessions`, ...) so arbitrary
   deep links never shadow `/admin/*` API routes.
