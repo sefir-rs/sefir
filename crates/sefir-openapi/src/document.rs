@@ -136,7 +136,7 @@ fn request_body(body: &RequestBodyDoc) -> Value {
     json!({
         "required": body.required,
         "content": {
-            "application/json": {
+            body.content_type.clone(): {
                 "schema": body.schema
             }
         }

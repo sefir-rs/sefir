@@ -92,8 +92,14 @@ a phase ends when its gate is met, not when a calendar says so.
       `RedisRateLimit` (`redis` feature, atomic Lua fixed window, fail-closed
       on backend errors); unit-tested decision logic plus an opt-in live
       Redis integration test wired into CI.
-- [ ] Multipart/streaming upload limits, and decompression-bomb protection
-      if/when request decompression is added.
+- [x] Bounded multipart/form-data uploads: `Multipart` extractor with
+      `MultipartLimits` state override (defaults: 32 fields, 128-byte names,
+      255-byte filenames, 64 KiB text parts, 8 MiB file parts, 16 MiB total),
+      streaming chunk reads into bounded memory, Problem Details 400/413/415/
+      422 mapping, metadata-only Debug, OpenAPI `multipart/form-data` schema,
+      `TestRequest::multipart`, and integration tests (ADR-0014).
+- [ ] Disk-spooled/streaming upload processing and decompression-bomb
+      protection if/when request decompression is added.
 - [ ] Complete fail-closed production profile once auth/config secrets exist
       (JWT/session keys, HSTS policy, banned debug settings, secret redaction
       in config dumps). Auth session/JWT/audit checks are in place.

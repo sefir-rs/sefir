@@ -129,6 +129,16 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   detection (`assume_https(true)` or `trusted_proxies`); `trusted_proxies`
   alone is accepted as HTTPS detection. Tests cover each failure and the
   hardened/behind-proxy passing configurations.
+- Bounded multipart/form-data uploads (`Multipart`, `MultipartField`,
+  `MultipartLimits` in `sefir-core`, re-exported from `sefir`/prelude):
+  streaming chunk reads into bounded in-memory fields, default limits (32
+  parts, 128-byte names, 255-byte filenames, 64 KiB text, 8 MiB file, 16 MiB
+  total) overridable via `App::state(MultipartLimits)`, typed Problem Details
+  (415 wrong/missing Content-Type, 400 malformed/missing boundary, 413 limit
+  violations plus route `body_limit`, 422 invalid UTF-8), metadata-only
+  `Debug`, automatic OpenAPI `multipart/form-data` request body, and
+  `TestRequest::multipart`. Integration tests cover extraction, limits,
+  OpenAPI, redaction, and error mapping (ADR-0014).
 - Read-only MCP endpoint for AI coding assistants (`sefir` feature `mcp`,
   `McpConfig`, `App::mcp`): JSON-RPC 2.0 Streamable HTTP over `POST` with
   `initialize` protocol negotiation, `ping`, `tools/list`/`tools/call`
@@ -185,8 +195,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   ADR-0007 (authentication model), ADR-0008 (OIDC Authorization Code + PKCE),
   ADR-0009 (MFA helpers and per-account login throttling), ADR-0010
   (Argon2id parameter calibration), ADR-0011 (embedded admin panel
-  template), ADR-0012 (encrypted TOTP secret storage), and ADR-0013
-  (read-only MCP endpoint).
+  template), ADR-0012 (encrypted TOTP secret storage), ADR-0013 (read-only
+  MCP endpoint), and ADR-0014 (bounded multipart uploads).
 
 ### Added
 

@@ -30,8 +30,9 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 > `routes`, `openapi`, `doctor`, `keygen`) have landed, with a PostgreSQL +
 > Redis production example and mdBook guide in `docs/book/`.
 > Still missing: database/Redis-backed auth stores, a built-in framework MFA
-> login endpoint, multipart/streaming upload limits, OpenTelemetry export, ZAP
-> baseline, live OIDC provider tests, and the full security evidence gates. Do
+> login endpoint, disk-spooled/streaming upload processing, OpenTelemetry
+> export, ZAP baseline, live OIDC provider tests, and the full security
+> evidence gates. Do
 > not expose a Sefir app directly to the public internet without review. See
 > [ROADMAP.md](ROADMAP.md) and [docs/security/threat-model.md](docs/security/threat-model.md).
 
@@ -141,7 +142,7 @@ cargo run -p sefir-example-todo
 | Area | Included |
 |---|---|
 | Routing | `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`, `#[head]`, `#[options]`; explicit `routes![...]`; `status`, `body_limit`, `tag`, `summary`, `description`, `operation_id`, `security`, `hidden`, `body`, and `response` options |
-| Extraction | Problem-Details-returning `Json<T>`, `Validated<Json<T>>`, `Validated<Query<T>>`, `Query<T>`, `Path<T>`, and type-indexed `State<T>` |
+| Extraction | Problem-Details-returning `Json<T>`, `Validated<Json<T>>`, `Validated<Query<T>>`, `Query<T>`, `Path<T>`, type-indexed `State<T>`, and bounded `Multipart` (`MultipartLimits`: field count, names/filenames, text/file/total sizes; OpenAPI `multipart/form-data`; metadata-only `Debug`; 400/413/415/422 Problem Details) |
 | Validation | `#[derive(Validate)]` with `length(min, max)`, `range(min, max)`, `email`, and `skip`; nested structs, `Option<T>`, and `Vec<T>` validation; paths follow serialized field names |
 | Schemas & docs | `#[derive(Schema)]` sharing `#[validate(...)]` rules; OpenAPI 3.1 JSON at `/openapi.json`; opt-in Scalar docs page via `.docs("/docs")` |
 | AI coding (MCP, optional `mcp` feature) | Read-only Model Context Protocol endpoint via `App::mcp(McpConfig::new())` (default `POST /mcp`): JSON-RPC `initialize`/`ping`/`tools`/`resources`/`prompts`; tools `list_routes`, `get_route` (schemas/params/limits), `get_openapi`, `framework_info`; resources `sefir://routes`, `sefir://openapi`, `sefir://framework`; hidden routes excluded by default; production preflight flags it unless `allow_in_production(true)` |
@@ -316,7 +317,8 @@ return another status (such as `204 No Content`) keep their own status.
 
 These are planned, not forgotten. Track them in [ROADMAP.md](ROADMAP.md):
 
-- Remaining v0.2 work: multipart/streaming upload limits, ZAP baseline,
+- Remaining v0.2 work: disk-spooled/streaming upload processing (bounded
+  in-memory `Multipart` extraction and limits are implemented), ZAP baseline,
   scheduled fuzz evidence, and a more complete fail-closed production profile
   (the preflight checks host allowlist, timeout, rate limit, CSP/nosniff/HSTS,
   HTTPS detection, docs/MCP, auth session/JWT/audit settings, but not arbitrary

@@ -155,6 +155,23 @@ impl TestRequest<'_> {
         self
     }
 
+    /// Sets a raw `multipart/form-data` body with the given boundary.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `boundary` is not a valid HTTP header value fragment.
+    #[must_use]
+    pub fn multipart(mut self, boundary: &str, body: impl Into<Vec<u8>>) -> Self {
+        let header_value = format!("multipart/form-data; boundary={boundary}");
+        self.body = body.into();
+        self.headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(&header_value)
+                .unwrap_or_else(|error| panic!("invalid multipart boundary: {error}")),
+        );
+        self
+    }
+
     /// Adds an `Authorization: Bearer <token>` header.
     ///
     /// # Panics

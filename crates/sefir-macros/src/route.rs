@@ -227,6 +227,7 @@ struct ExtractorDocs {
     path_params: Option<Type>,
     query_params: Option<Type>,
     request_body: Option<Type>,
+    multipart: bool,
 }
 
 fn collect_extractors(item: &ItemFn) -> ExtractorDocs {
@@ -250,6 +251,9 @@ fn collect_extractor_type(ty: &Type, docs: &mut ExtractorDocs) {
             if docs.request_body.is_none() {
                 docs.request_body = first_type_argument(&segment.arguments).cloned();
             }
+        }
+        "Multipart" => {
+            docs.multipart = true;
         }
         "Path" => {
             if docs.path_params.is_none() {
@@ -381,7 +385,11 @@ fn expand(method: RouteMethod, attr: TokenStream, item: TokenStream) -> syn::Res
                 );
             });
         }
-        if let Some(body_ty) = body_type {
+        if docs.multipart {
+            steps.push(quote! {
+                __sefir_spec = __sefir_spec.with_multipart_body();
+            });
+        } else if let Some(body_ty) = body_type {
             steps.push(quote! {
                 __sefir_spec = __sefir_spec.with_json_body(
                     <#body_ty as ::sefir::__private::core::Schema>::schema(),

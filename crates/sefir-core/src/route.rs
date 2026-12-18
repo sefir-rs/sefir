@@ -104,6 +104,9 @@ pub struct ParamDoc {
 pub struct RequestBodyDoc {
     /// Whether a body is mandatory.
     pub required: bool,
+    /// Media type carrying the body, for example `application/json` or
+    /// `multipart/form-data`.
+    pub content_type: String,
     /// JSON Schema for the body.
     pub schema: Value,
 }
@@ -252,7 +255,30 @@ impl RouteSpec {
     pub fn with_json_body(mut self, schema: Value) -> Self {
         self.request_body = Some(RequestBodyDoc {
             required: true,
+            content_type: "application/json".to_owned(),
             schema,
+        });
+        self
+    }
+
+    /// Documents a required `multipart/form-data` request body.
+    ///
+    /// The route macros call this automatically when a handler extracts
+    /// [`crate::Multipart`]. The schema is a generic form object whose values
+    /// may be strings or binary file parts; per-field limits come from
+    /// [`crate::MultipartLimits`].
+    #[must_use]
+    pub fn with_multipart_body(mut self) -> Self {
+        self.request_body = Some(RequestBodyDoc {
+            required: true,
+            content_type: "multipart/form-data".to_owned(),
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "format": "binary" }
+                },
+                "additionalProperties": true
+            }),
         });
         self
     }

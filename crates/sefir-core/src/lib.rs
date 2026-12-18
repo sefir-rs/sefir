@@ -10,6 +10,7 @@
 
 pub mod error;
 pub mod extract;
+pub mod multipart;
 pub mod response;
 pub mod route;
 pub mod schema;
@@ -19,6 +20,7 @@ pub mod validate;
 
 pub use error::{ApiError, ApiResult, PROBLEM_TYPE_BASE, ProblemDetails, problem_type_uri};
 pub use extract::{Json, Path, Query, State, Validated};
+pub use multipart::{Multipart, MultipartField, MultipartLimits};
 pub use response::NoContent;
 pub use route::{
     Method, ParamDoc, ParamLocation, RequestBodyDoc, ResponseDoc, RouteEntry, RouteSpec,

@@ -337,11 +337,17 @@ internet-facing hardened software:
   that do not append/sanitize forwarding headers can weaken these guarantees,
   so only controlled proxies may be listed. The Redis rate limiter requires a
   reachable, authenticated (via URL/ACL) Redis instance and has an opt-in live Redis integration test run in CI.
-- Multipart/streaming upload limits and the complete fail-closed production
-  profile (arbitrary config-secret checks, banned debug settings) are not
-  implemented yet. There is no request decompression, so compressed-body
-  attacks are not yet a reachable path. Database/Redis-backed auth stores are
-  still in-memory by default; the production template notes this.
+- Multipart uploads are parsed into bounded in-memory fields: `MultipartLimits`
+  defaults to 32 parts, 128-byte field names, 255-byte filenames, 64 KiB text
+  parts, 8 MiB file parts, and 16 MiB decoded total, with the raw body still
+  capped by the body-limit layer (2 MiB default or route `body_limit`). Disk
+  spooling, per-part streaming handlers, content/MIME validation, filename
+  sanitization, and malware scanning remain application responsibilities. The
+  complete fail-closed production profile (arbitrary config-secret checks,
+  banned debug settings) is still pending. There is no request decompression,
+  so compressed-body attacks are not yet a reachable path. Database/Redis-backed
+  auth stores are still in-memory by default; the production template notes
+  this.
 - `SafeHttpClient` is optional (`client` feature), supports only `get` and
   `post_json`, and does not yet pool connections or support custom headers.
   `allow_private_networks(true)` and `allow_http(true)` disable core SSRF
