@@ -196,8 +196,14 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       `RedisSessionStore`, `RedisRefreshTokenStore`, `RedisApiKeyStore` with
       hashed records, atomic Lua mutations, duplicate rejection, prefix
       config, ConnectionManager, and live Redis integration test.
-- [ ] Built-in MFA framework helpers beyond the example; SQLx/PostgreSQL
-      auth stores; Redis cleanup jobs and shared recent-auth/limiter stores;
+- [x] PostgreSQL/SQLx-backed session, refresh-token, and API-key stores
+      (`sefir-auth` feature `sqlx-store`, facade `postgres-auth`):
+      `PostgresSessionStore`, `PostgresRefreshTokenStore`,
+      `PostgresApiKeyStore`, embedded schema/`ensure_auth_schema`, parameterized
+      SQL, conditional-update atomicity, and live PostgreSQL integration test
+      (ADR-0018).
+- [ ] Built-in MFA framework helpers beyond the example; Redis/PostgreSQL
+      expired-record cleanup jobs and shared recent-auth/limiter stores;
       audit file key rotation/batched forwarding; persistent
       KMS/secret-manager key lifecycle and rotation for TOTP secrets.
 - [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,

@@ -153,7 +153,9 @@ jobs:
       - run: cargo test -p sefir-data --test postgres --locked
       - run: cargo test -p sefir-security --features redis --lib redis_limiter_enforces_limit_against_live_server -- --ignored --locked
       - run: cargo test -p sefir-auth --features redis-store --lib redis_stores_roundtrip_and_atomic_operations -- --ignored --locked
+      - run: cargo test -p sefir-auth --features sqlx-store --lib postgres_stores_roundtrip_and_atomic_operations -- --ignored --locked
       - run: cargo check -p sefir --features redis-auth --locked
+      - run: cargo check -p sefir --features postgres-auth --locked
 
   docs:
     name: Rustdoc

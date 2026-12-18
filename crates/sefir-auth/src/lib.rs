@@ -15,6 +15,8 @@ mod mfa;
 #[cfg(feature = "oidc")]
 pub mod oidc;
 mod password;
+#[cfg(feature = "sqlx-store")]
+mod postgres_store;
 mod rbac;
 mod recent_auth;
 #[cfg(feature = "redis-store")]
@@ -45,6 +47,11 @@ pub use oidc::{
 };
 pub use password::{
     Argon2Calibration, MIN_ITERATIONS, MIN_MEMORY_KIB, MIN_OUTPUT_BYTES, PasswordHasher,
+};
+#[cfg(feature = "sqlx-store")]
+pub use postgres_store::{
+    AUTH_SCHEMA_SQL, PostgresApiKeyStore, PostgresRefreshTokenStore, PostgresSessionStore,
+    ensure_auth_schema,
 };
 pub use rbac::{AuthContext, AuthMethod, Rbac};
 pub use recent_auth::RecentAuth;

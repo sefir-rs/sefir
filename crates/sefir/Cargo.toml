@@ -40,6 +40,8 @@ data = ["dep:sefir-data"]
 redis = ["sefir-security/redis"]
 # Redis-backed session, refresh-token, and API-key stores (implies auth).
 redis-auth = ["auth", "sefir-auth/redis-store"]
+# PostgreSQL/SQLx-backed session, refresh-token, and API-key stores (auth).
+postgres-auth = ["auth", "sefir-auth/sqlx-store"]
 
 [dependencies]
 axum.workspace = true

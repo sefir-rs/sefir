@@ -70,6 +70,11 @@ pub use sefir_auth::{
     SessionManager, SessionRecord, SessionStore, TokenClaims, TotpAlgorithm, TotpConfig,
     TotpEnrollment, TotpSecretCipher, enroll_totp, find_recovery_code, generate_totp, verify_totp,
 };
+#[cfg(feature = "postgres-auth")]
+pub use sefir_auth::{
+    AUTH_SCHEMA_SQL, PostgresApiKeyStore, PostgresRefreshTokenStore, PostgresSessionStore,
+    ensure_auth_schema,
+};
 #[cfg(feature = "oidc")]
 pub use sefir_auth::{
     Audience, IdTokenClaims, OidcAuthorization, OidcClient, OidcClientBuilder, OidcError,
@@ -119,6 +124,10 @@ pub mod prelude {
     };
     #[cfg(feature = "oidc")]
     pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};
+    #[cfg(feature = "postgres-auth")]
+    pub use sefir_auth::{
+        PostgresApiKeyStore, PostgresRefreshTokenStore, PostgresSessionStore, ensure_auth_schema,
+    };
     #[cfg(feature = "redis-auth")]
     pub use sefir_auth::{RedisApiKeyStore, RedisRefreshTokenStore, RedisSessionStore};
     pub use sefir_core::{

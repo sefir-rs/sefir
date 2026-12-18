@@ -342,8 +342,15 @@ internet-facing hardened software:
   duplicate-hash rejection, HSETNX API-key inserts, prefix-scoped keys, and
   ConnectionManager; multi-key scripts assume one Redis primary/shared slot,
   records have no per-record TTL (run cleanup for expired records), and Redis
-  TLS/auth hardening is an operator responsibility. SQLx auth stores and shared
-  recent-auth/limit-lockout storage are still pending. `FileAuditSink` is a durable tamper-evident single-file
+  TLS/auth hardening is an operator responsibility. Optional `sqlx-store` /
+  `postgres-auth` features provide `PostgresSessionStore`,
+  `PostgresRefreshTokenStore`, and `PostgresApiKeyStore` reusing `sefir-data`'s
+  AnyPool, with embedded `sefir_*` schema (`ensure_auth_schema`/
+  `AUTH_SCHEMA_SQL`), bound parameterized SQL, `ON CONFLICT` duplicate
+  rejection, conditional-update consume/revoke atomicity, and only hashes/ids/
+  JSON lists/timestamps stored; schema migration and expired-row cleanup remain
+  operator responsibilities, and only PostgreSQL is currently supported.
+  Shared recent-auth/limit-lockout storage is still pending. `FileAuditSink` is a durable tamper-evident single-file
   sink (one writer process per file; tail anchor externally for truncation
   detection; rotate by starting a new file/key); `MemoryAuditSink` is for
   tests/demos, and no batched/remote audit collector ships yet.
