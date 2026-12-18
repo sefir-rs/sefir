@@ -10,8 +10,10 @@
 //! flags it unless [`McpConfig::allow_in_production`] is explicitly enabled
 //! for a protected deployment.
 
+use std::fmt;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
@@ -54,11 +56,25 @@ Sefir is a secure-by-default, FastAPI-style web API framework for Rust
 4. Run tests and verify `/mcp` still reports the updated metadata.
 "#;
 
+/// Request-level authorization hook for the MCP endpoint.
+///
+/// Implement this to enforce application identity/RBAC policy (for example by
+/// verifying a session, JWT, or API key from request headers with an
+/// application-owned async lookup). Return `Ok(())` to allow the request or an
+/// [`ApiError`] (for example `401`/`403`) to reject it. The hook runs after
+/// the optional static bearer token check and before JSON-RPC dispatch.
+#[async_trait]
+pub trait McpAuthorizer: Send + Sync {
+    /// Authorizes one MCP request from its HTTP headers.
+    async fn authorize(&self, headers: &HeaderMap) -> Result<(), ApiError>;
+}
+
 /// Configuration for the read-only MCP endpoint.
 ///
 /// Defaults: path `/mcp`, server name `sefir`, server version from the facade
-/// crate, built-in Sefir instructions, and `allow_in_production = false`.
-#[derive(Debug, Clone)]
+/// crate, built-in Sefir instructions, `allow_in_production = false`, and no
+/// authorizer/token.
+#[derive(Clone)]
 pub struct McpConfig {
     /// HTTP path for the MCP endpoint. Must start with `/` and contain more
     /// than one character.
@@ -78,6 +94,21 @@ pub struct McpConfig {
     /// `401 unauthorised` Problem Details with `WWW-Authenticate: Bearer`.
     /// For AIs/tools, pass it through their MCP server headers config.
     pub bearer_token: Option<Secret<String>>,
+    authorizer: Option<Arc<dyn McpAuthorizer>>,
+}
+
+impl fmt::Debug for McpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpConfig")
+            .field("path", &self.path)
+            .field("server_name", &self.server_name)
+            .field("server_version", &self.server_version)
+            .field("instructions", &self.instructions)
+            .field("allow_in_production", &self.allow_in_production)
+            .field("bearer_token", &self.bearer_token)
+            .field("authorizer", &self.authorizer.is_some())
+            .finish()
+    }
 }
 
 impl Default for McpConfig {
@@ -97,7 +128,19 @@ impl McpConfig {
             instructions: None,
             allow_in_production: false,
             bearer_token: None,
+            authorizer: None,
         }
+    }
+
+    /// Sets a request-level authorization hook (for example session/JWT/API-key
+    /// or per-tool RBAC checks) for every MCP request.
+    #[must_use]
+    pub fn authorizer<A>(mut self, authorizer: A) -> Self
+    where
+        A: McpAuthorizer + 'static,
+    {
+        self.authorizer = Some(Arc::new(authorizer));
+        self
     }
 
     /// Requires `Authorization: Bearer <token>` on every MCP request.
@@ -244,21 +287,34 @@ fn mcp_authorized(context: &McpContext, headers: &HeaderMap) -> bool {
     )
 }
 
+fn mcp_unauthorized_response() -> Response {
+    let mut response = ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "A valid MCP bearer token is required.",
+    )
+    .into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 async fn mcp_post(
     Extension(context): Extension<Arc<McpContext>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     if !mcp_authorized(&context, &headers) {
-        let mut response = ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "A valid MCP bearer token is required.",
-        )
-        .into_response();
-        let response_headers = response.headers_mut();
-        response_headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return mcp_unauthorized_response();
+    }
+    if let Some(authorizer) = &context.config.authorizer
+        && let Err(error) = authorizer.authorize(&headers).await
+    {
+        let mut response = error.into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return response;
     }
     let request: Value = match serde_json::from_slice(&body) {

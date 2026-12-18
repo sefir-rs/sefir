@@ -55,7 +55,7 @@ mod test_client;
 
 pub use app::{App, ProductionConfigError};
 #[cfg(feature = "mcp")]
-pub use mcp::McpConfig;
+pub use mcp::{McpAuthorizer, McpConfig};
 #[cfg(feature = "auth")]
 pub use sefir_auth::{
     API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, Argon2Calibration, AuditAction,
@@ -93,8 +93,8 @@ pub use sefir_core::{
 };
 #[cfg(feature = "data")]
 pub use sefir_data::{
-    Cursor, DataError, Database, ETag, Idempotency, IdempotencyConfig, Page, PageQuery,
-    Preconditions, Tx, not_modified, sea_orm, with_etag,
+    Cursor, DataError, Database, DatabaseConfig, ETag, Idempotency, IdempotencyConfig, Page,
+    PageQuery, Preconditions, Tx, not_modified, sea_orm, with_etag,
 };
 pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
 #[cfg(feature = "observe")]
@@ -110,9 +110,9 @@ pub use sefir_security::{SafeHttpClient, SafeHttpError, SafeResponse, is_public_
 
 /// The items most applications import with `use sefir::prelude::*;`.
 pub mod prelude {
-    #[cfg(feature = "mcp")]
-    pub use crate::McpConfig;
     pub use crate::{App, routes};
+    #[cfg(feature = "mcp")]
+    pub use crate::{McpAuthorizer, McpConfig};
     #[cfg(feature = "auth")]
     pub use sefir_auth::{
         ApiKeyManager, ApiKeyRecord, Argon2Calibration, AuditAction, AuditEvent, AuditFileReport,
@@ -143,8 +143,8 @@ pub mod prelude {
     };
     #[cfg(feature = "data")]
     pub use sefir_data::{
-        Cursor, DataError, Database, ETag, Idempotency, IdempotencyConfig, Page, PageQuery,
-        Preconditions, Tx, not_modified, sea_orm, with_etag,
+        Cursor, DataError, Database, DatabaseConfig, ETag, Idempotency, IdempotencyConfig, Page,
+        PageQuery, Preconditions, Tx, not_modified, sea_orm, with_etag,
     };
     pub use sefir_macros::{Schema, Validate, delete, get, head, options, patch, post, put};
     #[cfg(feature = "observe")]

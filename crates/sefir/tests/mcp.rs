@@ -475,6 +475,46 @@ async fn optional_bearer_token_protects_every_mcp_request() {
 }
 
 #[tokio::test]
+async fn custom_authorizer_guards_mcp_requests() {
+    struct HeaderGate;
+
+    #[async_trait::async_trait]
+    impl McpAuthorizer for HeaderGate {
+        async fn authorize(&self, headers: &http::HeaderMap) -> Result<(), ApiError> {
+            if headers
+                .get("x-mcp-key")
+                .and_then(|value| value.to_str().ok())
+                == Some("allow")
+            {
+                Ok(())
+            } else {
+                Err(ApiError::forbidden("MCP authorizer rejected the request."))
+            }
+        }
+    }
+
+    let config = McpConfig::new().authorizer(HeaderGate);
+    let debug = format!("{config:?}");
+    assert!(debug.contains("authorizer: true"), "{debug}");
+    let client = TestClient::new(App::new().routes(routes![list_items]).mcp(config));
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+    let denied = client.post("/mcp").json(&body).send().await;
+    assert_eq!(denied.status(), 403);
+    assert_eq!(denied.json::<Value>()["code"], "forbidden");
+    assert_eq!(denied.header("cache-control"), Some("no-store"));
+
+    let allowed = client
+        .post("/mcp")
+        .header("x-mcp-key", "allow")
+        .json(&body)
+        .send()
+        .await;
+    assert_eq!(allowed.status(), 200);
+    assert_eq!(allowed.json::<Value>()["result"], json!({}));
+}
+
+#[tokio::test]
 async fn config_custom_path_negotiation_instructions_and_production_preflight() {
     let default_config = McpConfig::new();
     assert_eq!(default_config.path, "/mcp");

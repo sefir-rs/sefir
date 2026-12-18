@@ -3,10 +3,12 @@
 //! Runs when `DATABASE_URL` is set (CI provides a PostgreSQL service); skips
 //! cleanly otherwise.
 
+use std::time::Duration;
+
 use axum::extract::FromRequestParts;
 use sefir_core::SefirState;
 use sefir_data::sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait, Set, Statement, Value};
-use sefir_data::{Database, Tx};
+use sefir_data::{Database, DatabaseConfig, Tx};
 
 #[allow(unreachable_pub)]
 mod test_item {
@@ -78,6 +80,24 @@ async fn reset_test_table(db: &Database, delete_migration: bool) {
     }
 }
 
+#[test]
+fn database_config_rejects_invalid_pool_settings() {
+    let mut config = DatabaseConfig::default();
+    assert!(config.validate().is_ok());
+    config.max_connections = 0;
+    assert!(config.validate().is_err());
+    let config = DatabaseConfig {
+        min_connections: DatabaseConfig::default().max_connections + 1,
+        ..DatabaseConfig::default()
+    };
+    assert!(config.validate().is_err());
+    let config = DatabaseConfig {
+        acquire_timeout: Duration::ZERO,
+        ..DatabaseConfig::default()
+    };
+    assert!(config.validate().is_err());
+}
+
 #[tokio::test]
 async fn postgres_pool_migrations_and_transactions() {
     let Some(url) = database_url() else {
@@ -88,10 +108,13 @@ async fn postgres_pool_migrations_and_transactions() {
     db.ping().await.expect("ping");
     let migrations = temp_migrations();
     reset_test_table(&db, true).await;
-    db.migrate(&migrations).await.expect("run migrations");
+    let other = db.clone();
+    let (first, second) = tokio::join!(db.migrate(&migrations), other.migrate(&migrations));
+    first.expect("concurrent migration one");
+    second.expect("concurrent migration two");
     db.migrate(&migrations)
         .await
-        .expect("second migrate is a no-op");
+        .expect("third migrate is a no-op");
     let _ = std::fs::remove_dir_all(migrations);
 
     let mut state = SefirState::new();

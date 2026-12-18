@@ -266,6 +266,15 @@ and docs/CI gates green; API/diff checks available.
 with SBOM/provenance; no open critical/high findings; sustained fuzz/soak and
 ZAP reports recorded; independent audit result or explicit unaudited labeling.
 
+**Implementation progress:** Phase 0 (readiness redaction, docs drift, CI
+all-features/MSRV/mdBook/machete/duplicate/template gates, fallible config
+builders) is implemented in commit `dc2ad69`. Phase 1 first slice (advisory
+migration lock, `DatabaseConfig`, idempotency budgets, durable production
+auth/audit/cleanup, MCP `McpAuthorizer`, ADR-0021) is implemented in the
+current slice; remaining Phase 1 items (shared idempotency stores, built-in
+MCP Rbac adapter/client matrix, persistent MFA challenge/key rotation, OIDC
+callback/live-provider tests) remain open.
+
 ## 5. Recommended first implementation slice
 
 If work proceeds sequentially, take these in order:

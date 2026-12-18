@@ -324,7 +324,10 @@ internet-facing hardened software:
   with constant-time comparison, but it has no per-user identity or automatic
   rotation. Keep it local or protect it at the edge/network layer, and leave
   it disabled in production unless `allow_in_production(true)` is intentional.
-  It does not verify that handlers enforce authorization.
+  It does not verify that handlers enforce authorization. Applications can add
+  a custom `McpAuthorizer` hook (`McpConfig::authorizer`) for per-request
+  identity/RBAC checks; no built-in session/JWT/API-key Rbac adapter or token
+  rotation is wired by default yet.
 - `rust-mcp-server` is an optional third-party developer tool configured in
   the root and example `.mcp.json` files, not part of the Sefir runtime. It
   can run cargo/rustc/rustup commands (including dependency, toolchain, and
@@ -361,7 +364,10 @@ internet-facing hardened software:
   `ON CONFLICT` duplicate rejection, conditional-update consume/revoke
   atomicity, and only hashes/ids/JSON lists/timestamps stored; schema migration
   and expired-row cleanup remain operator responsibilities, and only
-  PostgreSQL is currently supported.
+  PostgreSQL is currently supported. `examples/production` wires these stores,
+  a durable `FileAuditSink` (key required in production), and a scheduled
+  cleanup task; `examples/secure-api` and the default example/admin setup
+  remain in-memory for self-contained tests.
   `purge_expired[_at]` methods remove expired sessions/refresh tokens/API keys
   in Redis and PostgreSQL (applications must schedule them). Async
   `RecentAuthStore`/`LoginThrottle` traits have Redis implementations
@@ -400,9 +406,10 @@ internet-facing hardened software:
   sanitization, and malware scanning remain application responsibilities. The
   complete fail-closed production profile (arbitrary config-secret checks,
   banned debug settings) is still pending. There is no request decompression,
-  so compressed-body attacks are not yet a reachable path. Database/Redis-backed
-  auth stores are still in-memory by default; the production template notes
-  this.
+  so compressed-body attacks are not yet a reachable path. Default in-memory
+  auth stores are dev-only; `examples/production` uses PostgreSQL auth stores,
+  durable file audit, and scheduled cleanup, while `examples/secure-api` stays
+  in-memory for self-contained tests.
 - `SafeHttpClient` is optional (`client` feature), supports only `get` and
   `post_json`, and does not yet pool connections or support custom headers.
   `allow_private_networks(true)` and `allow_http(true)` disable core SSRF

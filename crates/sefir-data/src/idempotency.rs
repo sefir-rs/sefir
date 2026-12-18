@@ -18,7 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{DataError, DataResult};
 
-const MAX_TRACKED_KEYS: usize = 100_000;
+const DEFAULT_MAX_ENTRIES: usize = 10_000;
+const DEFAULT_MAX_STORED_BYTES: usize = 64 * 1024 * 1024;
+const ENTRY_OVERHEAD_BYTES: usize = 64;
 
 /// Configuration for idempotency middleware.
 #[derive(Debug, Clone)]
@@ -33,6 +35,12 @@ pub struct IdempotencyConfig {
     pub max_body_bytes: usize,
     /// Maximum response body size stored for replay.
     pub max_response_bytes: usize,
+    /// Maximum number of idempotency entries kept by the built-in memory
+    /// store.
+    pub max_entries: usize,
+    /// Maximum total retained bytes (keys, fingerprints, headers, and
+    /// responses) kept by the built-in memory store.
+    pub max_stored_bytes: usize,
 }
 
 impl Default for IdempotencyConfig {
@@ -43,6 +51,8 @@ impl Default for IdempotencyConfig {
             max_key_len: 255,
             max_body_bytes: 2 * 1024 * 1024,
             max_response_bytes: 4 * 1024 * 1024,
+            max_entries: DEFAULT_MAX_ENTRIES,
+            max_stored_bytes: DEFAULT_MAX_STORED_BYTES,
         }
     }
 }
@@ -152,21 +162,65 @@ struct Entry {
     expires_at: SystemTime,
 }
 
-/// Process-local idempotency store with bounded size.
-#[derive(Debug, Default)]
+/// Process-local idempotency store with bounded entry count and byte budget.
+#[derive(Debug)]
 pub struct MemoryIdempotencyStore {
     entries: Mutex<HashMap<String, Entry>>,
+    max_entries: usize,
+    max_stored_bytes: usize,
+}
+
+impl Default for MemoryIdempotencyStore {
+    fn default() -> Self {
+        Self::with_limits(DEFAULT_MAX_ENTRIES, DEFAULT_MAX_STORED_BYTES)
+    }
 }
 
 impl MemoryIdempotencyStore {
-    /// Creates an empty store.
+    /// Creates an empty store using the default entry and byte budgets.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Creates an empty store with explicit entry and byte budgets.
+    ///
+    /// A zero limit rejects new reservations with a configuration error.
+    #[must_use]
+    pub fn with_limits(max_entries: usize, max_stored_bytes: usize) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            max_entries,
+            max_stored_bytes,
+        }
+    }
+
     fn prune(entries: &mut HashMap<String, Entry>, now: SystemTime) {
         entries.retain(|_, entry| entry.expires_at > now);
+    }
+
+    fn entry_bytes(key: &str, entry: &Entry) -> usize {
+        let state_bytes = match &entry.state {
+            EntryState::InFlight => 0,
+            EntryState::Completed(response) => {
+                response.body.len()
+                    + response
+                        .headers
+                        .iter()
+                        .map(|(name, value)| name.len() + value.len())
+                        .sum::<usize>()
+            }
+        };
+        key.len()
+            .saturating_add(entry.fingerprint.len())
+            .saturating_add(state_bytes)
+            .saturating_add(ENTRY_OVERHEAD_BYTES)
+    }
+
+    fn total_bytes(entries: &HashMap<String, Entry>) -> usize {
+        entries.iter().fold(0usize, |total, (key, entry)| {
+            total.saturating_add(Self::entry_bytes(key, entry))
+        })
     }
 }
 
@@ -183,7 +237,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if entries.len() >= MAX_TRACKED_KEYS {
+        if entries.len() >= self.max_entries {
             Self::prune(&mut entries, now);
         }
         if let Some(entry) = entries.get(key) {
@@ -198,19 +252,24 @@ impl IdempotencyStore for MemoryIdempotencyStore {
             }
             entries.remove(key);
         }
-        if entries.len() >= MAX_TRACKED_KEYS {
+        if entries.len() >= self.max_entries {
             return Err(DataError::Config(
                 "idempotency key table is full".to_owned(),
             ));
         }
-        entries.insert(
-            key.to_owned(),
-            Entry {
-                fingerprint: fingerprint.to_owned(),
-                state: EntryState::InFlight,
-                expires_at: now + ttl,
-            },
-        );
+        let reservation = Entry {
+            fingerprint: fingerprint.to_owned(),
+            state: EntryState::InFlight,
+            expires_at: now + ttl,
+        };
+        let projected =
+            Self::total_bytes(&entries).saturating_add(Self::entry_bytes(key, &reservation));
+        if projected > self.max_stored_bytes {
+            return Err(DataError::Config(
+                "idempotency store byte budget is full".to_owned(),
+            ));
+        }
+        entries.insert(key.to_owned(), reservation);
         Ok(IdempotencyBegin::New)
     }
 
@@ -219,8 +278,16 @@ impl IdempotencyStore for MemoryIdempotencyStore {
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = entries.get_mut(key) {
-            entry.state = EntryState::Completed(response);
+        let Some(entry) = entries.get_mut(key) else {
+            return Ok(());
+        };
+        entry.state = EntryState::Completed(response);
+        let total = Self::total_bytes(&entries);
+        if total > self.max_stored_bytes {
+            entries.remove(key);
+            return Err(DataError::Config(
+                "idempotency store byte budget is full".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -260,10 +327,13 @@ impl Idempotency {
         }
     }
 
-    /// Creates idempotency middleware backed by [`MemoryIdempotencyStore`].
+    /// Creates idempotency middleware backed by [`MemoryIdempotencyStore`]
+    /// using the entry/byte budgets from `config`.
     #[must_use]
     pub fn in_memory(config: IdempotencyConfig) -> Self {
-        Self::new(Arc::new(MemoryIdempotencyStore::new()), config)
+        let store =
+            MemoryIdempotencyStore::with_limits(config.max_entries, config.max_stored_bytes);
+        Self::new(Arc::new(store), config)
     }
 
     /// Returns the active configuration.
@@ -547,5 +617,40 @@ mod tests {
             .await
             .expect("retry begin");
         assert!(matches!(retry, IdempotencyBegin::New));
+    }
+
+    #[tokio::test]
+    async fn memory_store_enforces_entry_and_byte_budgets() {
+        let store = MemoryIdempotencyStore::with_limits(1, 512);
+        assert!(matches!(
+            store
+                .begin("k1", "fp", Duration::from_secs(60))
+                .await
+                .expect("first"),
+            IdempotencyBegin::New
+        ));
+        let oversized = StoredResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: vec![0; 1024],
+        };
+        assert!(
+            store.complete("k1", oversized).await.is_err(),
+            "response exceeding byte budget must fail"
+        );
+        assert!(matches!(
+            store
+                .begin("k2", "fp", Duration::from_secs(60))
+                .await
+                .expect("after budget eviction"),
+            IdempotencyBegin::New
+        ));
+        assert!(
+            store
+                .begin("k3", "fp", Duration::from_secs(60))
+                .await
+                .is_err(),
+            "entry budget must reject a second live key"
+        );
     }
 }

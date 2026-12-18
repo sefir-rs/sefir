@@ -3,7 +3,7 @@
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database as SeaDatabase, DatabaseBackend, DatabaseConnection,
@@ -14,6 +14,78 @@ use sha2::{Digest, Sha256};
 use crate::error::{DataError, DataResult};
 
 const MIGRATIONS_TABLE: &str = "_sefir_schema_migrations";
+const MIGRATION_LOCK_KEY: i64 = 0x5345_4649_524D_4947;
+const DEFAULT_MAX_CONNECTIONS: u32 = 10;
+
+/// PostgreSQL connection-pool and logging configuration for [`Database`].
+///
+/// The defaults bound connection acquisition, idle/lifetime churn, and disable
+/// per-statement SQL tracing; enable `sqlx_logging` only for debugging.
+#[derive(Debug, Clone)]
+pub struct DatabaseConfig {
+    /// Maximum number of connections in the pool (must be positive).
+    pub max_connections: u32,
+    /// Minimum number of connections kept alive (must not exceed the maximum).
+    pub min_connections: u32,
+    /// Timeout for establishing a new connection.
+    pub connect_timeout: Duration,
+    /// Maximum time an idle connection may remain in the pool.
+    pub idle_timeout: Duration,
+    /// Maximum time a request waits to acquire a connection.
+    pub acquire_timeout: Duration,
+    /// Maximum lifetime of an individual connection.
+    pub max_lifetime: Duration,
+    /// Enable SQLx statement logging (off by default to avoid noisy logs).
+    pub sqlx_logging: bool,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            min_connections: 0,
+            connect_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(10 * 60),
+            acquire_timeout: Duration::from_secs(30),
+            max_lifetime: Duration::from_secs(30 * 60),
+            sqlx_logging: false,
+        }
+    }
+}
+
+impl DatabaseConfig {
+    /// Validates pool settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Config`] when the maximum is zero, the minimum
+    /// exceeds the maximum, or any timeout is zero.
+    pub fn validate(&self) -> DataResult<()> {
+        if self.max_connections == 0 {
+            return Err(DataError::Config(
+                "max_connections must be greater than zero".to_owned(),
+            ));
+        }
+        if self.min_connections > self.max_connections {
+            return Err(DataError::Config(
+                "min_connections must not exceed max_connections".to_owned(),
+            ));
+        }
+        for (name, value) in [
+            ("connect_timeout", self.connect_timeout),
+            ("idle_timeout", self.idle_timeout),
+            ("acquire_timeout", self.acquire_timeout),
+            ("max_lifetime", self.max_lifetime),
+        ] {
+            if value.is_zero() {
+                return Err(DataError::Config(format!(
+                    "database {name} must be positive"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// A cloneable database handle backed by a SeaORM [`DatabaseConnection`]
 /// (PostgreSQL via SeaORM's `sqlx-postgres` driver).
@@ -58,14 +130,36 @@ impl AsRef<DatabaseConnection> for Database {
 }
 
 impl Database {
-    /// Connects to `url` with a pool of up to 10 connections.
+    /// Connects to `url` with the default [`DatabaseConfig`].
     ///
     /// # Errors
     ///
     /// Returns [`DataError::SeaOrm`] when the URL is invalid or the database is
     /// unreachable.
     pub async fn connect(url: &str) -> DataResult<Self> {
-        Self::connect_with_size(url, 10).await
+        Self::connect_with_config(url, DatabaseConfig::default()).await
+    }
+
+    /// Connects to `url` using an explicit pool/logging configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Config`] for invalid pool settings and
+    /// [`DataError::SeaOrm`] when the URL is invalid or the database is
+    /// unreachable.
+    pub async fn connect_with_config(url: &str, config: DatabaseConfig) -> DataResult<Self> {
+        config.validate()?;
+        let mut options = ConnectOptions::new(url.to_owned());
+        options
+            .max_connections(config.max_connections)
+            .min_connections(config.min_connections)
+            .connect_timeout(config.connect_timeout)
+            .idle_timeout(config.idle_timeout)
+            .acquire_timeout(config.acquire_timeout)
+            .max_lifetime(config.max_lifetime)
+            .sqlx_logging(config.sqlx_logging);
+        let connection = SeaDatabase::connect(options).await?;
+        Ok(Self { connection })
     }
 
     /// Connects to `url` using a pool with the given maximum connection count.
@@ -76,15 +170,14 @@ impl Database {
     /// [`DataError::SeaOrm`] when the URL is invalid or the database is
     /// unreachable.
     pub async fn connect_with_size(url: &str, max_connections: u32) -> DataResult<Self> {
-        if max_connections == 0 {
-            return Err(DataError::Config(
-                "max_connections must be greater than zero".to_owned(),
-            ));
-        }
-        let mut options = ConnectOptions::new(url.to_owned());
-        options.max_connections(max_connections);
-        let connection = SeaDatabase::connect(options).await?;
-        Ok(Self { connection })
+        Self::connect_with_config(
+            url,
+            DatabaseConfig {
+                max_connections,
+                ..DatabaseConfig::default()
+            },
+        )
+        .await
     }
 
     /// Wraps an existing SeaORM connection.
@@ -109,32 +202,51 @@ impl Database {
         Ok(())
     }
 
-    /// Applies `*.sql` migrations from `dir` in filename order.
+    /// Applies `*.sql` migrations from `dir` in filename order under a
+    /// PostgreSQL advisory lock.
     ///
     /// Tracks applied files in `_sefir_schema_migrations(version, checksum,
     /// applied_at)`; an already-applied filename whose SHA-256 checksum changed
-    /// is rejected (fail closed). Each file runs inside a SeaORM transaction
-    /// with a multi-statement unprepared SQL execution (PostgreSQL). Files are
-    /// read in filename order and executed once.
+    /// is rejected (fail closed). The lock prevents concurrent instances from
+    /// applying migrations simultaneously; all pending files and checksum
+    /// inserts run in one SeaORM transaction and roll back together on failure.
     ///
     /// # Errors
     ///
     /// Returns [`DataError::Migration`] when the directory cannot be read, a
-    /// migration changed after apply, or a SQL file fails; database errors are
-    /// returned as [`DataError::SeaOrm`].
+    /// migration changed after apply; database errors are returned as
+    /// [`DataError::SeaOrm`].
     pub async fn migrate(&self, dir: impl AsRef<Path>) -> DataResult<()> {
-        self.connection
-            .execute_unprepared(&format!(
-                "CREATE TABLE IF NOT EXISTS {MIGRATIONS_TABLE} (
-                    version TEXT PRIMARY KEY,
-                    checksum TEXT NOT NULL,
-                    applied_at BIGINT NOT NULL
-                )"
-            ))
-            .await?;
+        let tx = self.connection.begin().await?;
+        let lock = Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT pg_advisory_xact_lock($1)",
+            [Value::BigInt(Some(MIGRATION_LOCK_KEY))],
+        );
+        if let Err(error) = tx.query_one(lock).await {
+            let _ = tx.rollback().await;
+            return Err(error.into());
+        }
+        if let Err(error) = Self::migrate_in_transaction(&tx, dir.as_ref()).await {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn migrate_in_transaction(tx: &DatabaseTransaction, dir: &Path) -> DataResult<()> {
+        tx.execute_unprepared(&format!(
+            "CREATE TABLE IF NOT EXISTS {MIGRATIONS_TABLE} (
+                version TEXT PRIMARY KEY,
+                checksum TEXT NOT NULL,
+                applied_at BIGINT NOT NULL
+            )"
+        ))
+        .await?;
 
         let mut files = Vec::new();
-        let entries = std::fs::read_dir(dir.as_ref()).map_err(|error| {
+        let entries = std::fs::read_dir(dir).map_err(|error| {
             DataError::Migration(format!("could not read migrations directory: {error}"))
         })?;
         for entry in entries {
@@ -157,8 +269,7 @@ impl Database {
             })?;
             let checksum = sha256_hex(sql.as_bytes());
 
-            let existing = self
-                .connection
+            let existing = tx
                 .query_one(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     format!("SELECT checksum FROM {MIGRATIONS_TABLE} WHERE version = $1"),
@@ -175,11 +286,7 @@ impl Database {
                 continue;
             }
 
-            let tx = self.connection.begin().await?;
-            if let Err(error) = tx.execute_unprepared(&sql).await {
-                let _ = tx.rollback().await;
-                return Err(error.into());
-            }
+            tx.execute_unprepared(&sql).await?;
             let applied_at = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -191,16 +298,12 @@ impl Database {
                      VALUES ($1, $2, $3)"
                 ),
                 [
-                    Value::String(Some(Box::new(name.clone()))),
+                    Value::String(Some(Box::new(name))),
                     Value::String(Some(Box::new(checksum))),
                     Value::BigInt(Some(i64::try_from(applied_at).unwrap_or(i64::MAX))),
                 ],
             );
-            if let Err(error) = tx.execute(insert).await {
-                let _ = tx.rollback().await;
-                return Err(error.into());
-            }
-            tx.commit().await?;
+            tx.execute(insert).await?;
         }
         Ok(())
     }

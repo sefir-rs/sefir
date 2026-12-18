@@ -42,10 +42,12 @@ if let Some(row) = row {
 ```
 
 SeaORM entities (`#[derive(DeriveEntityModel)]`) and `Entity::find()` queries
-accept `db.connection()` or `&tx`. `migrate` applies `*.sql` files in filename
-order inside SeaORM transactions, tracks SHA-256 checksums in
-`_sefir_schema_migrations`, and rejects applied migrations that changed. The
-SeaORM migration DSL and non-PostgreSQL backends are not wired yet.
+accept `db.connection()` or `&tx`. `migrate` acquires a PostgreSQL advisory
+lock, applies pending `*.sql` files and checksum inserts in one SeaORM
+transaction, tracks SHA-256 checksums in `_sefir_schema_migrations`, and rejects
+applied migrations that changed. Use `DatabaseConfig` with
+`Database::connect_with_config` to set pool limits, timeouts, and SQL logging.
+The SeaORM migration DSL and non-PostgreSQL backends are not wired yet.
 
 ## Transactions
 
@@ -66,9 +68,10 @@ shape.
 Unsafe requests (`POST`, `PUT`, `PATCH`, `DELETE`) with an `Idempotency-Key`
 header are fingerprinted (method, path/query, credentials, body) and their
 non-5xx responses are replayed for repeats within the TTL. Reusing a key with a
-different request returns `409 idempotency_conflict`. Implement
-`IdempotencyStore` for a shared backend (Redis/SQL); the built-in store is
-process-local.
+different request returns `409 idempotency_conflict`. The built-in
+`MemoryIdempotencyStore` is process-local and enforces configurable
+`max_entries` and `max_stored_bytes` budgets; implement `IdempotencyStore` for a
+shared backend (Redis/SQL).
 
 ## ETags and preconditions
 

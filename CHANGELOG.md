@@ -146,6 +146,26 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   `--workspace .`) alongside Sefir's `/mcp` endpoint, with install and
   security guidance in README. The server exposes cargo/rustc/rustup tools and
   is not part of Sefir's runtime.
+- Production hardening slice (ADR-0021):
+  - `/readyz` now redacts check failure details by default (server-side logs
+    only) with opt-in `ObserveConfig::expose_check_details(true)`.
+  - `DatabaseConfig` exposes pool/timeout/SQL-logging settings; `Database::migrate`
+    uses a PostgreSQL advisory lock and applies pending migrations in one
+    transaction; concurrent migrator test added.
+  - `IdempotencyConfig` adds entry (10k) and byte (64 MiB) budgets enforced by
+    `MemoryIdempotencyStore`.
+  - `examples/production` and the `production` template now use SeaORM
+    PostgreSQL auth stores, `FileAuditSink` (requiring `SEFIR_AUDIT_KEY` in
+    production), and scheduled expired-record cleanup.
+  - `McpAuthorizer`/`McpConfig::authorizer` async authorizer hook for
+    request-level MCP identity/RBAC checks; bearer-token tests retained.
+  - Fallible config builders (`try_*`) added for security/observe/MCP builders
+    with `ConfigError`; `Cors`/`RateLimit`/`Security`/`ObserveConfig`/`McpConfig`
+    invalid-input tests added.
+  - CI now runs all-features tests/clippy/rustdoc, MSRV all-features, mdBook
+    build + Rust code-block tests, `cargo-machete`, duplicate dependency
+    report, and generated production-template compile check; guide snippets are
+    tested.
 - SeaORM adoption (ADR-0020): `sefir-data::Database` now wraps SeaORM
   `DatabaseConnection` (`connection()`, `Deref`, `ping`, `begin`, `close`),
   migrations run in SeaORM transactions with checksum tracking, `Tx` wraps
@@ -251,8 +271,9 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   MCP endpoint), ADR-0014 (bounded multipart uploads), ADR-0015 (recent
   re-authentication), ADR-0016 (durable tamper-evident audit sink), and
   ADR-0017 (Redis-backed auth stores), ADR-0018 (PostgreSQL auth
-  stores), ADR-0019 (auth-store cleanup and shared state), and ADR-0020
-  (SeaORM data layer and PostgreSQL auth stores).
+  stores), ADR-0019 (auth-store cleanup and shared state), ADR-0020
+  (SeaORM data layer and PostgreSQL auth stores), and ADR-0021 (production
+  hardening slice).
 
 ### Added
 

@@ -206,6 +206,12 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       statements, conditional-update atomicity, and live PostgreSQL integration
       test (ADR-0018, ADR-0020). The `sqlx-store` feature name remains a
       compatibility alias.
+- [x] Production hardening slice (ADR-0021): `/readyz` detail redaction;
+      `DatabaseConfig` pool/logging settings; PostgreSQL advisory-locked
+      single-transaction migrations; idempotency entry/byte budgets; durable
+      PostgreSQL auth stores, `FileAuditSink`, and scheduled cleanup in the
+      production example/template; MCP `McpAuthorizer` hook; fallible `try_*`
+      config builders; all-features/MSRV/mdBook/machete/duplicate CI gates.
 - [x] SeaORM data layer (ADR-0020): `sefir-data` `Database` wraps SeaORM
       `DatabaseConnection` (`connection()`, `Deref`, `ping`, `begin`, `close`),
       SQL migrations run in SeaORM transactions with checksum tracking, `Tx`
@@ -220,10 +226,12 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       (Lua/Redis TIME lockout, hashed account keys, TTL), live Redis and
       PostgreSQL tests (ADR-0019).
 - [ ] Built-in MFA framework helpers beyond the example; scheduled cleanup
-      jobs in the production template; wiring shared Redis recent-auth/login
-      throttle into examples; audit file key rotation/batched forwarding;
-      persistent KMS/secret-manager key lifecycle and rotation for TOTP
-      secrets.
+      jobs in additional templates; wiring shared Redis recent-auth/login
+      throttle into examples; shared Redis/SeaORM idempotency stores; audit
+      file key rotation/batched forwarding; persistent KMS/secret-manager key
+      lifecycle and rotation for TOTP secrets. (The production example/template
+      now includes PostgreSQL auth stores, a durable audit file, and a cleanup
+      task.)
 - [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,
       `issue_with_session`/`rotate_with_session`, linked session ids on refresh
       records, previous-session revocation on rotation, and revocation of every

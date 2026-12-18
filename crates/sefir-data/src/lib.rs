@@ -36,7 +36,7 @@ pub mod idempotency;
 pub mod pagination;
 pub mod tx;
 
-pub use db::Database;
+pub use db::{Database, DatabaseConfig};
 pub use error::{DataError, DataResult};
 pub use etag::{ETag, Preconditions, not_modified, with_etag};
 pub use idempotency::{

@@ -1,6 +1,7 @@
 //! Production-oriented Sefir API template with PostgreSQL, session auth,
 //! CSRF protection, security middleware, metrics, and health checks.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,6 +32,12 @@ pub struct Config {
     pub admin_email: Option<String>,
     /// Optional bootstrap admin password (removed after seeding).
     pub admin_password: Option<String>,
+    /// Audit HMAC key (at least 32 bytes); required in production.
+    pub audit_key: Option<Secret<String>>,
+    /// Append-only JSONL audit file path.
+    pub audit_file: String,
+    /// Interval in seconds for purging expired auth records.
+    pub cleanup_interval_secs: u64,
 }
 
 impl Config {
@@ -58,6 +65,24 @@ impl Config {
         let admin_password = std::env::var("SEFIR_ADMIN_PASSWORD")
             .ok()
             .filter(|v| !v.is_empty());
+        let audit_key = std::env::var("SEFIR_AUDIT_KEY")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(Secret::new);
+        let audit_file = std::env::var("SEFIR_AUDIT_FILE")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "data/audit.jsonl".to_owned());
+        let cleanup_interval_secs = match std::env::var("SEFIR_CLEANUP_INTERVAL_SECS") {
+            Ok(value) if !value.trim().is_empty() => value
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| "SEFIR_CLEANUP_INTERVAL_SECS must be a positive integer".to_owned())?,
+            _ => 15 * 60,
+        };
+        if cleanup_interval_secs == 0 {
+            return Err("SEFIR_CLEANUP_INTERVAL_SECS must be a positive integer".to_owned());
+        }
         Ok(Self {
             database_url,
             redis_url,
@@ -66,6 +91,9 @@ impl Config {
             production,
             admin_email,
             admin_password,
+            audit_key,
+            audit_file,
+            cleanup_interval_secs,
         })
     }
 }
@@ -107,6 +135,7 @@ pub struct Item {
 pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>> {
     let db = Database::connect(&config.database_url).await?;
     db.migrate("migrations").await?;
+    ensure_auth_schema(&db).await?;
     let hasher = PasswordHasher::default();
     if let (Some(email), Some(password)) = (&config.admin_email, &config.admin_password) {
         let password_hash = hasher.hash_password(password)?;
@@ -125,13 +154,67 @@ pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>
             .map_err(DataError::from)?;
     }
 
-    // In-memory sessions are process-local; replace with a durable session
-    // store before scaling horizontally or restarting often.
-    let sessions = SessionManager::in_memory(SessionConfig::default())?;
-    let audit = Arc::new(MemoryAuditSink::new());
+    let session_store = Arc::new(PostgresSessionStore::new(db.clone()));
+    let refresh_store = Arc::new(PostgresRefreshTokenStore::new(db.clone()));
+    let api_key_store = Arc::new(PostgresApiKeyStore::new(db.clone()));
+    let sessions = SessionManager::new(session_store.clone(), SessionConfig::default())?;
+
+    let audit: Arc<dyn AuditSink> = match config.audit_key.clone() {
+        Some(key) => {
+            if let Some(parent) = Path::new(&config.audit_file)
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            Arc::new(FileAuditSink::open(&config.audit_file, key)?)
+        }
+        None if config.production => {
+            return Err("SEFIR_AUDIT_KEY must be set when SEFIR_ENV=production".into());
+        }
+        None => {
+            tracing::warn!(
+                "SEFIR_AUDIT_KEY is not set; using an in-memory audit sink for development"
+            );
+            Arc::new(MemoryAuditSink::new())
+        }
+    };
     let auth = AuthService::new()
         .with_sessions(sessions.clone())
         .with_audit_sink(audit);
+
+    let cleanup_sessions = session_store.clone();
+    let cleanup_refresh = refresh_store.clone();
+    let cleanup_keys = api_key_store.clone();
+    let cleanup_interval = Duration::from_secs(config.cleanup_interval_secs);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(cleanup_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            match cleanup_sessions.purge_expired().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "purged expired sessions")
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "session cleanup failed"),
+            }
+            match cleanup_refresh.purge_expired().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "purged expired refresh tokens")
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "refresh-token cleanup failed"),
+            }
+            match cleanup_keys.purge_expired().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "purged expired API keys")
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "API-key cleanup failed"),
+            }
+        }
+    });
 
     let header_policy = HeaderPolicy {
         hsts: Some(Hsts::new(Duration::from_secs(365 * 24 * 60 * 60)).include_subdomains(true)),

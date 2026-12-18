@@ -31,6 +31,10 @@ services:
       REDIS_URL: redis://redis:6379
       SEFIR_ADMIN_EMAIL: admin@example.com
       SEFIR_ADMIN_PASSWORD: change-me-please-now
+      SEFIR_AUDIT_KEY: change-me-32-byte-audit-hmac-key-now
+      SEFIR_AUDIT_FILE: /app/data/audit.jsonl
+    volumes:
+      - sefir-audit:/app/data
     ports:
       - "3000:3000"
 
@@ -45,3 +49,4 @@ services:
 
 volumes:
   sefir-pg:
+  sefir-audit:

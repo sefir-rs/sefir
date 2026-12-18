@@ -44,6 +44,7 @@ redis-auth = ["auth", "sefir-auth/redis-store"]
 postgres-auth = ["auth", "sefir-auth/sea-orm-store"]
 
 [dependencies]
+async-trait = "0.1.92"
 axum.workspace = true
 http.workspace = true
 sefir-auth = { workspace = true, optional = true }

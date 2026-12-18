@@ -153,7 +153,9 @@ exists but gaps remain), **Planned** (not present; scheduled).
   operator-owned; PostgreSQL stores (`sea-orm-store`, with `sqlx-store` as a
   compatibility alias) require operator-run schema and scheduled cleanup
   (`purge_expired[_at]`), support only PostgreSQL currently, and stores'
-  Debug/database URLs must not be logged; examples remain in-memory. No automatic
+  Debug/database URLs must not be logged; `examples/production` uses these
+  stores with scheduled cleanup, while `examples/secure-api` remains in-memory
+  for demo tests. No automatic
   Argon2 calibration. `LoginLimiter` is process-local, keys accounts by a
   SHA-256 hash of the supplied normalized account name, and allows an attacker
   to lock a known account for the lockout window. Refresh-token replay revokes the refresh
@@ -177,13 +179,15 @@ exists but gaps remain), **Planned** (not present; scheduled).
   extractor runs. Refresh tokens are returned in the example's JSON bodies;
   browser clients should use HttpOnly refresh cookies once a CSRF strategy for
   the refresh endpoint exists.
-- **MCP endpoint is unauthenticated read-only metadata.** The optional
-  `mcp` feature exposes route metadata, OpenAPI, and conventions over `/mcp`
-  without handlers/state/secrets; `include_hidden` and `sefir://routes` reveal
-  hidden routes, and there is no built-in auth/tenant scoping. Keep it local or
-  protect it externally; the production preflight flags it unless
-  `allow_in_production(true)` is explicit. Hidden routes and auth requirements
-  shown in metadata do not themselves enforce access control on real requests.
+- **MCP endpoint is read-only metadata.** The optional
+  `McpConfig::authorizer` hook lets applications run request-level
+  identity/RBAC checks before dispatch, and an optional shared static bearer
+  token restricts access; neither is a built-in per-user Rbac adapter, and
+  hidden-route metadata remains reachable through `include_hidden`/
+  `sefir://routes` when an authorized client asks for it. The `mcp` feature
+  exposes route metadata, OpenAPI, and conventions over `/mcp` without
+  handlers/state/secrets; production preflight flags it unless explicitly
+  allowed, and metadata never enforces handler authorization.
 - **CORS is not access control.** It only tells browsers when cross-origin
   reads are allowed; non-browser clients ignore it, and server-side callers
   remain governed by authentication and authorization enforced by handlers and
