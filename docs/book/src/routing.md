@@ -3,6 +3,7 @@
 Routes use attribute macros and explicit registration:
 
 ```rust
+# extern crate sefir;
 use sefir::prelude::*;
 
 #[get("/health", tag = "system")]
@@ -10,7 +11,10 @@ async fn health() -> Json<&'static str> {
     Json("ok")
 }
 
-let app = App::new().routes(routes![health]);
+fn main() {
+    let app = App::new().routes(routes![health]);
+    let _ = app;
+}
 ```
 
 Handler options include `status = 201`, `body_limit = 65_536`, `tag`,
@@ -33,7 +37,10 @@ Extractors turn invalid input into Problem Details responses:
 Example upload handler:
 
 ```rust
-#[post("/files", status = 201, body_limit = 4 * 1024 * 1024, tag = "files")]
+# extern crate sefir;
+use sefir::prelude::*;
+
+#[post("/files", status = 201, body_limit = 4194304, tag = "files")]
 async fn upload(form: Multipart) -> ApiResult<Json<String>> {
     let title = form.text("title").unwrap_or("untitled");
     let file = form
@@ -41,6 +48,8 @@ async fn upload(form: Multipart) -> ApiResult<Json<String>> {
         .ok_or_else(|| ApiError::unprocessable_entity("A `file` part is required."))?;
     Ok(Json(format!("{title}: {} bytes", file.len())))
 }
+
+# fn main() {}
 ```
 
 `Multipart` is easiest with `form: Multipart`; destructuring `Multipart(fields)`

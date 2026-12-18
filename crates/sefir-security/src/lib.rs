@@ -35,7 +35,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ipnet::IpNet;
-use sefir_core::ApiError;
+use sefir_core::{ApiError, ConfigError};
 use tokio::sync::Semaphore;
 
 #[cfg(feature = "client")]
@@ -212,20 +212,35 @@ impl Security {
     /// Panics if any entry is not valid CIDR notation (for example
     /// `10.0.0.0/8`, `192.168.1.10/32`, or `fd00::/8`).
     #[must_use]
-    pub fn trusted_proxies<I, S>(mut self, networks: I) -> Self
+    pub fn trusted_proxies<I, S>(self, networks: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.trusted_proxies = networks
-            .into_iter()
-            .map(|network| {
-                let text = network.as_ref().trim();
-                text.parse::<IpNet>()
-                    .unwrap_or_else(|_| panic!("`{text}` is not valid CIDR notation"))
-            })
-            .collect();
-        self
+        self.try_trusted_proxies(networks)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`Security::trusted_proxies`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if any entry is not valid CIDR notation.
+    pub fn try_trusted_proxies<I, S>(mut self, networks: I) -> Result<Self, ConfigError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut proxies = Vec::new();
+        for network in networks {
+            let text = network.as_ref().trim();
+            let parsed = text
+                .parse::<IpNet>()
+                .map_err(|_| ConfigError::new(format!("`{text}` is not valid CIDR notation")))?;
+            proxies.push(parsed);
+        }
+        self.trusted_proxies = proxies;
+        Ok(self)
     }
 
     /// Sets the maximum accepted request URI length in bytes.
@@ -234,10 +249,22 @@ impl Security {
     ///
     /// Panics if `bytes` is zero.
     #[must_use]
-    pub fn max_uri_bytes(mut self, bytes: usize) -> Self {
-        assert!(bytes > 0, "max_uri_bytes must be positive");
+    pub fn max_uri_bytes(self, bytes: usize) -> Self {
+        self.try_max_uri_bytes(bytes)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`Security::max_uri_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `bytes` is zero.
+    pub fn try_max_uri_bytes(mut self, bytes: usize) -> Result<Self, ConfigError> {
+        if bytes == 0 {
+            return Err(ConfigError::new("max_uri_bytes must be positive"));
+        }
         self.max_uri_bytes = bytes;
-        self
+        Ok(self)
     }
 
     /// Sets the maximum number of request headers.
@@ -246,10 +273,22 @@ impl Security {
     ///
     /// Panics if `count` is zero.
     #[must_use]
-    pub fn max_header_count(mut self, count: usize) -> Self {
-        assert!(count > 0, "max_header_count must be positive");
+    pub fn max_header_count(self, count: usize) -> Self {
+        self.try_max_header_count(count)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`Security::max_header_count`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `count` is zero.
+    pub fn try_max_header_count(mut self, count: usize) -> Result<Self, ConfigError> {
+        if count == 0 {
+            return Err(ConfigError::new("max_header_count must be positive"));
+        }
         self.max_header_count = count;
-        self
+        Ok(self)
     }
 
     /// Sets the maximum size of any single request header value in bytes.
@@ -258,10 +297,22 @@ impl Security {
     ///
     /// Panics if `bytes` is zero.
     #[must_use]
-    pub fn max_header_value_bytes(mut self, bytes: usize) -> Self {
-        assert!(bytes > 0, "max_header_value_bytes must be positive");
+    pub fn max_header_value_bytes(self, bytes: usize) -> Self {
+        self.try_max_header_value_bytes(bytes)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`Security::max_header_value_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `bytes` is zero.
+    pub fn try_max_header_value_bytes(mut self, bytes: usize) -> Result<Self, ConfigError> {
+        if bytes == 0 {
+            return Err(ConfigError::new("max_header_value_bytes must be positive"));
+        }
         self.max_header_value_bytes = bytes;
-        self
+        Ok(self)
     }
 
     /// Sets the maximum request body size in bytes.
@@ -273,10 +324,22 @@ impl Security {
     ///
     /// Panics if `bytes` is zero.
     #[must_use]
-    pub fn max_body_bytes(mut self, bytes: usize) -> Self {
-        assert!(bytes > 0, "max_body_bytes must be positive");
+    pub fn max_body_bytes(self, bytes: usize) -> Self {
+        self.try_max_body_bytes(bytes)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`Security::max_body_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `bytes` is zero.
+    pub fn try_max_body_bytes(mut self, bytes: usize) -> Result<Self, ConfigError> {
+        if bytes == 0 {
+            return Err(ConfigError::new("max_body_bytes must be positive"));
+        }
         self.max_body_bytes = bytes;
-        self
+        Ok(self)
     }
 
     /// Returns the configured maximum request body size.
@@ -291,10 +354,22 @@ impl Security {
     ///
     /// Panics if `timeout` is zero.
     #[must_use]
-    pub fn request_timeout(mut self, timeout: Duration) -> Self {
-        assert!(!timeout.is_zero(), "request_timeout must be positive");
+    pub fn request_timeout(self, timeout: Duration) -> Self {
+        self.try_request_timeout(timeout)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`Security::request_timeout`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `timeout` is zero.
+    pub fn try_request_timeout(mut self, timeout: Duration) -> Result<Self, ConfigError> {
+        if timeout.is_zero() {
+            return Err(ConfigError::new("request_timeout must be positive"));
+        }
         self.request_timeout = Some(timeout);
-        self
+        Ok(self)
     }
 
     /// Disables the per-request timeout.
@@ -317,10 +392,22 @@ impl Security {
     ///
     /// Panics if `max` is zero.
     #[must_use]
-    pub fn max_concurrency(mut self, max: usize) -> Self {
-        assert!(max > 0, "max_concurrency must be positive");
+    pub fn max_concurrency(self, max: usize) -> Self {
+        self.try_max_concurrency(max)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`Security::max_concurrency`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `max` is zero.
+    pub fn try_max_concurrency(mut self, max: usize) -> Result<Self, ConfigError> {
+        if max == 0 {
+            return Err(ConfigError::new("max_concurrency must be positive"));
+        }
         self.concurrency = Some(Arc::new(Semaphore::new(max)));
-        self
+        Ok(self)
     }
 
     /// Enables the in-memory per-peer rate limit.
@@ -735,6 +822,28 @@ mod tests {
             .header(header::HOST, "api.example.com")
             .body(Body::empty())
             .expect("request")
+    }
+
+    #[test]
+    fn fallible_security_builders_validate_configuration() {
+        assert!(Security::new().try_trusted_proxies(["not-a-cidr"]).is_err());
+        assert!(Security::new().try_max_uri_bytes(0).is_err());
+        assert!(Security::new().try_max_header_count(0).is_err());
+        assert!(Security::new().try_max_header_value_bytes(0).is_err());
+        assert!(Security::new().try_max_body_bytes(0).is_err());
+        assert!(Security::new().try_request_timeout(Duration::ZERO).is_err());
+        assert!(Security::new().try_max_concurrency(0).is_err());
+        assert!(RateLimit::try_new(0, Duration::from_secs(1)).is_err());
+        assert!(RateLimit::try_new(1, Duration::ZERO).is_err());
+        assert!(
+            Security::new()
+                .try_trusted_proxies(["10.0.0.0/8"])
+                .and_then(|security| security.try_max_body_bytes(1024))
+                .and_then(|security| security.try_request_timeout(Duration::from_secs(1)))
+                .and_then(|security| security.try_max_concurrency(4))
+                .is_ok()
+        );
+        assert!(RateLimit::try_new(10, Duration::from_secs(1)).is_ok());
     }
 
     #[tokio::test]

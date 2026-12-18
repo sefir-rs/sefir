@@ -1,0 +1,10 @@
+[book]
+title = "Sefir Guide"
+authors = ["Sefir contributors"]
+language = "en"
+src = "src"
+
+[rust]
+edition = "2024"
+
+[output.html]

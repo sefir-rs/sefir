@@ -154,9 +154,9 @@ exists but gaps remain), **Planned** (not present; scheduled).
   compatibility alias) require operator-run schema and scheduled cleanup
   (`purge_expired[_at]`), support only PostgreSQL currently, and stores'
   Debug/database URLs must not be logged; examples remain in-memory. No automatic
-  Argon2 calibration. `LoginLimiter` is process-local,
-  keyed by supplied account name, and allows an attacker to lock a known
-  account for the lockout window. Refresh-token replay revokes the refresh
+  Argon2 calibration. `LoginLimiter` is process-local, keys accounts by a
+  SHA-256 hash of the supplied normalized account name, and allows an attacker
+  to lock a known account for the lockout window. Refresh-token replay revokes the refresh
   family and sessions linked through the linked API, but sessions created
   independently of `RefreshTokenManager` are not tracked; custom stores must
   implement `family_session_ids`/`delete_by_id` for linked revocation.
@@ -238,8 +238,14 @@ exists but gaps remain), **Planned** (not present; scheduled).
   layer; raw `Body` consumption outside supported extractors is not covered.
 - **Request ID:** always server-generated. Legitimate upstream gateway IDs are
   not preserved yet.
-- **Fuzzing and DAST:** fuzz targets exist in `fuzz/` but timed nightly runs,
-  ZAP baseline automation, and an independent audit have not been performed.
+- **Readiness endpoint disclosure:** `GET /readyz` reports only status and
+  check status by default; raw check failure details are logged server-side
+  and omitted from responses unless `ObserveConfig::expose_check_details(true)`
+  is explicitly enabled for trusted/internal callers. Tests assert that
+  failure details are absent by default.
+- **Fuzzing and DAST:** fuzz targets exist in `fuzz/` and a timed nightly
+  workflow runs them; sustained recorded evidence, ZAP baseline automation, and
+  an independent audit remain pending.
 
 ## 7. Verification plan and evidence
 

@@ -8,6 +8,7 @@
 
 #![doc(html_root_url = "https://docs.rs/sefir-core/0.1.0")]
 
+pub mod config;
 pub mod error;
 pub mod extract;
 pub mod multipart;
@@ -18,6 +19,7 @@ pub mod secret;
 pub mod state;
 pub mod validate;
 
+pub use config::ConfigError;
 pub use error::{ApiError, ApiResult, PROBLEM_TYPE_BASE, ProblemDetails, problem_type_uri};
 pub use extract::{Json, Path, Query, State, Validated};
 pub use multipart::{Multipart, MultipartField, MultipartLimits};

@@ -72,6 +72,12 @@ jobs:
           cargo test -p sefir-security --features redis --lib --locked
       - name: Production example check
         run: cargo check -p sefir-example-production --locked
+      - name: Generated production template check
+        run: |
+          cargo run -p sefir-cli --locked -- new template-check --template production \
+            --dir "$RUNNER_TEMP/sefir-template-check" \
+            --sefir-path "$GITHUB_WORKSPACE/crates/sefir"
+          cargo check --manifest-path "$RUNNER_TEMP/sefir-template-check/Cargo.toml"
 
   admin-ui:
     name: Admin UI
@@ -97,7 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup component add clippy
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.toolchain }})
@@ -117,7 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --no-self-update
-      - run: cargo +${{ matrix.toolchain }} test --workspace --locked
+      - run: cargo +${{ matrix.toolchain }} test --workspace --all-features --locked
 
   integration-db:
     name: PostgreSQL and Redis integration
@@ -164,7 +170,22 @@ jobs:
       RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - run: cargo doc --workspace --no-deps --locked
+      - run: cargo doc --workspace --all-features --no-deps --locked
+
+  guide:
+    name: Guide (mdBook)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eebf2fc2e0c364c # v2.91.2
+        with:
+          tool: mdbook
+      - name: Build sefir for guide doc tests
+        run: cargo build -p sefir --all-features --locked
+      - name: Build guide
+        run: mdbook build docs/book -d target/mdbook
+      - name: Test guide Rust code blocks
+        run: mdbook test docs/book -L target/debug/deps
 
   security:
     name: Dependencies and secrets
@@ -175,11 +196,15 @@ jobs:
           fetch-depth: 0
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eebf2fc2e0c364c # v2.91.2
         with:
-          tool: cargo-audit,cargo-deny
+          tool: cargo-audit,cargo-deny,cargo-machete
       - name: RustSec advisory audit
         run: cargo audit
       - name: License, source, and dependency policy
         run: cargo deny check
+      - name: Unused dependency check
+        run: cargo machete --with-metadata --skip crates/sefir-cli/templates
+      - name: Duplicate dependency report
+        run: cargo tree --workspace --all-features --duplicates --locked
       - name: Secret scan
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:

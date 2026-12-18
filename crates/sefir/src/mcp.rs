@@ -18,8 +18,7 @@ use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
-use sefir_core::ApiError;
-use sefir_core::{RouteSpec, Secret, SefirState};
+use sefir_core::{ApiError, ConfigError, RouteSpec, Secret, SefirState};
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 
@@ -107,14 +106,25 @@ impl McpConfig {
     ///
     /// Panics if `token` is empty or contains whitespace.
     #[must_use]
-    pub fn bearer_token(mut self, token: impl Into<String>) -> Self {
+    pub fn bearer_token(self, token: impl Into<String>) -> Self {
+        self.try_bearer_token(token)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`McpConfig::bearer_token`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `token` is empty or contains whitespace.
+    pub fn try_bearer_token(mut self, token: impl Into<String>) -> Result<Self, ConfigError> {
         let token = token.into();
-        assert!(
-            !token.is_empty() && !token.chars().any(char::is_whitespace),
-            "MCP bearer token must be non-empty and contain no whitespace"
-        );
+        if token.is_empty() || token.chars().any(char::is_whitespace) {
+            return Err(ConfigError::new(
+                "MCP bearer token must be non-empty and contain no whitespace",
+            ));
+        }
         self.bearer_token = Some(Secret::new(token));
-        self
+        Ok(self)
     }
 
     /// Sets the endpoint path.
@@ -123,14 +133,26 @@ impl McpConfig {
     ///
     /// Panics if `path` is empty, `/`, or does not start with `/`.
     #[must_use]
-    pub fn path(mut self, path: impl Into<String>) -> Self {
+    pub fn path(self, path: impl Into<String>) -> Self {
+        self.try_path(path)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`McpConfig::path`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `path` is empty, `/`, or does not start with
+    /// `/`.
+    pub fn try_path(mut self, path: impl Into<String>) -> Result<Self, ConfigError> {
         let path = path.into();
-        assert!(
-            path.starts_with('/') && path.len() > 1,
-            "MCP path must start with `/` and contain a segment"
-        );
+        if !path.starts_with('/') || path.len() <= 1 {
+            return Err(ConfigError::new(
+                "MCP path must start with `/` and contain a segment",
+            ));
+        }
         self.path = path;
-        self
+        Ok(self)
     }
 
     /// Sets the advertised MCP server name.

@@ -3,6 +3,8 @@
 One derive carries both runtime validation and schema generation:
 
 ```rust
+# extern crate sefir;
+# extern crate serde;
 use sefir::prelude::*;
 use serde::Deserialize;
 
@@ -19,6 +21,8 @@ async fn create(
 ) -> ApiResult<Json<String>> {
     Ok(Json(input.title))
 }
+
+# fn main() {}
 ```
 
 Rules include `length(min, max)`, `range(min, max)`, `email`, and `skip`.

@@ -390,7 +390,11 @@ impl App {
             }
             if let Some(path) = config.readiness_path.clone() {
                 self.state.insert(config.health.clone());
-                router = router.route(&path, get(sefir_observe::readiness));
+                if config.expose_check_details {
+                    router = router.route(&path, get(sefir_observe::readiness_detailed));
+                } else {
+                    router = router.route(&path, get(sefir_observe::readiness));
+                }
             }
             Some(metrics)
         } else {

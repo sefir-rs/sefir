@@ -4,6 +4,7 @@ Enable the `data` feature and register a `Database` wrapping SeaORM
 `DatabaseConnection` (PostgreSQL is the current backend):
 
 ```rust,no_run
+# extern crate sefir;
 use sefir::prelude::*;
 
 # async fn build() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,6 +22,7 @@ Access SeaORM directly through the re-exported `sea_orm` module and
 `db.connection()` (or `&*db`):
 
 ```rust,no_run
+# extern crate sefir;
 use sefir::prelude::*;
 use sefir::sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
 

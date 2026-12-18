@@ -303,24 +303,28 @@ internet-facing hardened software:
   MFA challenge → TOTP/recovery → session ceremony. There is no built-in
   framework login endpoint; the flow lives in example handlers. The example
   seals TOTP secrets with `TotpSecretCipher` using an ephemeral per-process
-  key and does not require recent re-authentication for enrollment; real
-  applications must persist/load the key from a secret manager or KMS, plan
-  rotation re-encryption, and own atomic consumption of recovery codes and
-  `last_used_step` in their store. `MfaChallengeManager` is in-memory and process-local; a
-  multi-instance deployment needs a shared store with the same atomic consume
-  semantics. MFA is opt-in per enrolled user; the example does not force
-  enrollment.
-- `LoginLimiter` is in-memory, process-local, keyed by the supplied account
-  name, and intentionally does not reveal whether an account exists. An
+  key; sensitive admin mutations and MFA enrollment require recent
+  re-authentication in the example. Real applications must persist/load the
+  key from a secret manager or KMS, plan rotation re-encryption, and own
+  atomic consumption of recovery codes and `last_used_step` in their store.
+  `MfaChallengeManager` is in-memory and process-local; a multi-instance
+  deployment needs a shared store with the same atomic consume semantics. MFA
+  is opt-in per enrolled user; the example does not force enrollment.
+- `LoginLimiter` is in-memory, process-local, and identifies accounts by a
+  SHA-256 hash of the supplied normalized account name rather than storing
+  raw names. It intentionally does not reveal whether an account exists. An
   attacker can lock a known account for the lockout window (account-lockout
   denial of service); tune window/lockout or add risk-based challenges as
-  needed. Multi-instance deployments need shared counters.
-- The optional MCP endpoint has no built-in authentication or tenant scoping;
-  it exposes route/schema metadata (including hidden routes via
-  `include_hidden`/`sefir://routes`) to anyone who can reach it. Keep it local
-  or protect it at the edge/network layer, and leave it disabled in production
-  unless `allow_in_production(true)` is intentional. It does not verify that
-  handlers enforce authorization.
+  needed. Multi-instance deployments need shared counters (for example
+  `RedisLoginLimiter` or a custom `LoginThrottle` store).
+- The optional MCP endpoint has no built-in per-user authentication, RBAC, or
+  tenant scoping; it exposes route/schema metadata (including hidden routes via
+  `include_hidden`/`sefir://routes`) to anyone who can reach it. An optional
+  shared static bearer token (`McpConfig::bearer_token`) can restrict access
+  with constant-time comparison, but it has no per-user identity or automatic
+  rotation. Keep it local or protect it at the edge/network layer, and leave
+  it disabled in production unless `allow_in_production(true)` is intentional.
+  It does not verify that handlers enforce authorization.
 - `rust-mcp-server` is an optional third-party developer tool configured in
   the root and example `.mcp.json` files, not part of the Sefir runtime. It
   can run cargo/rustc/rustup commands (including dependency, toolchain, and
@@ -417,8 +421,9 @@ internet-facing hardened software:
   RFC 5322 validation.
 - `Validate` and `Schema` derives do not yet support generic or recursive DTOs
   or `#[serde(flatten)]`.
-- Fuzz harnesses are committed but have not yet been run in CI; ZAP baseline
-  automation and an independent audit are still pending.
+- Fuzz harnesses and the timed nightly workflow exist; sustained recorded
+  fuzz evidence, ZAP baseline automation, and an independent audit are still
+  pending.
 
 ## Supply chain and release security
 

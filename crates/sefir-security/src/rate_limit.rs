@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use sefir_core::ConfigError;
 
 /// Outcome of a rate-limit check from any [`RateLimiter`] backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,16 +146,29 @@ impl RateLimit {
     /// startup-time configuration mistakes; use a positive value and duration.
     #[must_use]
     pub fn new(max_requests: u32, window: Duration) -> Self {
-        assert!(max_requests > 0, "rate limit max_requests must be positive");
-        assert!(!window.is_zero(), "rate limit window must be positive");
-        Self {
+        Self::try_new(max_requests, window).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible variant of [`RateLimit::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `max_requests` is zero or `window` is zero.
+    pub fn try_new(max_requests: u32, window: Duration) -> Result<Self, ConfigError> {
+        if max_requests == 0 {
+            return Err(ConfigError::new("rate limit max_requests must be positive"));
+        }
+        if window.is_zero() {
+            return Err(ConfigError::new("rate limit window must be positive"));
+        }
+        Ok(Self {
             max_requests,
             window,
             state: Arc::new(Mutex::new(State {
                 buckets: HashMap::new(),
                 last_prune: Instant::now(),
             })),
-        }
+        })
     }
 
     /// Returns the number of requests allowed per window.

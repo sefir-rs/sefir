@@ -8,6 +8,7 @@ panic catching into sanitized `500` Problem Details.
 Harden a production deployment:
 
 ```rust
+# extern crate sefir;
 use std::time::Duration;
 use sefir::prelude::*;
 
@@ -41,6 +42,7 @@ For multiple instances use the optional `redis` feature and shared rate
 limiters:
 
 ```rust,no_run
+# extern crate sefir;
 use std::sync::Arc;
 use std::time::Duration;
 use sefir::prelude::*;

@@ -2656,12 +2656,10 @@ name = "sefir-example-production"
 version = "0.0.0"
 dependencies = [
  "axum",
- "http",
  "sefir",
  "serde",
  "serde_json",
  "tokio",
- "tower",
  "tracing",
 ]
 
@@ -2708,7 +2706,6 @@ dependencies = [
  "sefir-core",
  "serde_json",
  "tokio",
- "tower",
  "tracing",
 ]
 

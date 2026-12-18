@@ -19,7 +19,12 @@
 mod health;
 mod metrics;
 
-pub use health::{CheckOutcome, HealthCheck, HealthRegistry, HealthReport, liveness, readiness};
+use sefir_core::ConfigError;
+
+pub use health::{
+    CheckOutcome, HealthCheck, HealthRegistry, HealthReport, liveness, readiness,
+    readiness_detailed,
+};
 pub use metrics::{Metrics, middleware, prometheus_response};
 
 /// Configuration for the optional observability endpoints mounted by the
@@ -34,6 +39,10 @@ pub struct ObserveConfig {
     pub readiness_path: Option<String>,
     /// Readiness checks evaluated by the readiness endpoint.
     pub health: HealthRegistry,
+    /// Include raw readiness check failure details in `/readyz` responses.
+    /// Defaults to `false`; details are always logged server-side. Only enable
+    /// this for trusted/internal monitoring callers.
+    pub expose_check_details: bool,
 }
 
 impl Default for ObserveConfig {
@@ -51,7 +60,18 @@ impl ObserveConfig {
             liveness_path: Some("/healthz".to_owned()),
             readiness_path: Some("/readyz".to_owned()),
             health: HealthRegistry::new(),
+            expose_check_details: false,
         }
+    }
+
+    /// Enables or disables raw readiness-check failure details in responses.
+    ///
+    /// Details stay omitted by default and are always logged server-side; only
+    /// enable this when `/readyz` is reachable solely by trusted monitoring.
+    #[must_use]
+    pub fn expose_check_details(mut self, expose: bool) -> Self {
+        self.expose_check_details = expose;
+        self
     }
 
     /// Sets the metrics path.
@@ -61,8 +81,20 @@ impl ObserveConfig {
     /// Panics if `path` is empty, `/`, or does not start with `/`.
     #[must_use]
     pub fn metrics_path(mut self, path: impl Into<String>) -> Self {
-        self.metrics_path = Some(validate_path(path.into()));
+        self.metrics_path =
+            Some(validate_path(path.into()).unwrap_or_else(|error| panic!("{error}")));
         self
+    }
+
+    /// Fallible variant of [`ObserveConfig::metrics_path`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `path` is empty, `/`, or does not start with
+    /// `/`.
+    pub fn try_metrics_path(mut self, path: impl Into<String>) -> Result<Self, ConfigError> {
+        self.metrics_path = Some(validate_path(path.into())?);
+        Ok(self)
     }
 
     /// Disables the metrics endpoint.
@@ -79,8 +111,20 @@ impl ObserveConfig {
     /// Panics if `path` is empty, `/`, or does not start with `/`.
     #[must_use]
     pub fn liveness_path(mut self, path: impl Into<String>) -> Self {
-        self.liveness_path = Some(validate_path(path.into()));
+        self.liveness_path =
+            Some(validate_path(path.into()).unwrap_or_else(|error| panic!("{error}")));
         self
+    }
+
+    /// Fallible variant of [`ObserveConfig::liveness_path`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `path` is empty, `/`, or does not start with
+    /// `/`.
+    pub fn try_liveness_path(mut self, path: impl Into<String>) -> Result<Self, ConfigError> {
+        self.liveness_path = Some(validate_path(path.into())?);
+        Ok(self)
     }
 
     /// Disables the liveness endpoint.
@@ -97,8 +141,20 @@ impl ObserveConfig {
     /// Panics if `path` is empty, `/`, or does not start with `/`.
     #[must_use]
     pub fn readiness_path(mut self, path: impl Into<String>) -> Self {
-        self.readiness_path = Some(validate_path(path.into()));
+        self.readiness_path =
+            Some(validate_path(path.into()).unwrap_or_else(|error| panic!("{error}")));
         self
+    }
+
+    /// Fallible variant of [`ObserveConfig::readiness_path`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `path` is empty, `/`, or does not start with
+    /// `/`.
+    pub fn try_readiness_path(mut self, path: impl Into<String>) -> Result<Self, ConfigError> {
+        self.readiness_path = Some(validate_path(path.into())?);
+        Ok(self)
     }
 
     /// Disables the readiness endpoint.
@@ -120,10 +176,29 @@ impl ObserveConfig {
     }
 }
 
-fn validate_path(path: String) -> String {
-    assert!(
-        path.starts_with('/') && path.len() > 1,
-        "observe endpoint paths must start with `/` and not be `/`"
-    );
-    path
+fn validate_path(path: String) -> Result<String, ConfigError> {
+    if !path.starts_with('/') || path.len() <= 1 {
+        return Err(ConfigError::new(
+            "observe endpoint paths must start with `/` and not be `/`",
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallible_path_builders_reject_invalid_paths() {
+        assert!(ObserveConfig::new().try_metrics_path("metrics").is_err());
+        assert!(ObserveConfig::new().try_liveness_path("/").is_err());
+        assert!(ObserveConfig::new().try_readiness_path("").is_err());
+        let config = ObserveConfig::new()
+            .try_metrics_path("/m")
+            .and_then(|config| config.try_liveness_path("/live"))
+            .and_then(|config| config.try_readiness_path("/ready"));
+        assert!(config.is_ok());
+        assert!(!ObserveConfig::new().expose_check_details);
+    }
 }

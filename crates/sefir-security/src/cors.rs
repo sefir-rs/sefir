@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use sefir_core::ApiError;
+use sefir_core::{ApiError, ConfigError};
 
 const DEFAULT_MAX_AGE_SECS: u64 = 600;
 
@@ -85,9 +85,21 @@ impl Cors {
     /// or is not a valid header value.
     #[must_use]
     pub fn allow_origin(mut self, origin: impl AsRef<str>) -> Self {
-        let origin = normalize_origin(origin.as_ref());
-        self.allowed_origins.push(origin);
+        self.allowed_origins
+            .push(normalize_origin(origin.as_ref()).unwrap_or_else(|error| panic!("{error}")));
         self
+    }
+
+    /// Fallible variant of [`Cors::allow_origin`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `origin` is empty, contains whitespace or
+    /// control characters, or is not a valid HTTP header value.
+    pub fn try_allow_origin(mut self, origin: impl AsRef<str>) -> Result<Self, ConfigError> {
+        self.allowed_origins
+            .push(normalize_origin(origin.as_ref())?);
+        Ok(self)
     }
 
     /// Allows every origin using the `*` wildcard.
@@ -105,6 +117,21 @@ impl Cors {
         self
     }
 
+    /// Fallible variant of [`Cors::allow_any_origin`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if credentials are already enabled.
+    pub fn try_allow_any_origin(mut self) -> Result<Self, ConfigError> {
+        if self.allow_credentials {
+            return Err(ConfigError::new(
+                "CORS wildcard origin cannot be combined with credentials",
+            ));
+        }
+        self.allow_any_origin = true;
+        Ok(self)
+    }
+
     /// Replaces the allowed methods list. Methods are normalized to uppercase.
     ///
     /// # Panics
@@ -117,16 +144,23 @@ impl Cors {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut allowed = Vec::new();
-        for method in methods {
-            let value = method.as_ref().trim();
-            let parsed = Method::from_bytes(value.as_bytes())
-                .unwrap_or_else(|_| panic!("`{value}` is not a valid HTTP method"));
-            allowed.push(parsed.as_str().to_owned());
-        }
-        assert!(!allowed.is_empty(), "CORS allowed methods cannot be empty");
-        self.allowed_methods = allowed;
+        self.allowed_methods = parse_methods(methods).unwrap_or_else(|error| panic!("{error}"));
         self
+    }
+
+    /// Fallible variant of [`Cors::allow_methods`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if the list is empty or contains an invalid
+    /// HTTP method token.
+    pub fn try_allow_methods<I, S>(mut self, methods: I) -> Result<Self, ConfigError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.allowed_methods = parse_methods(methods)?;
+        Ok(self)
     }
 
     /// Replaces the allowed request headers. Names are normalized to lowercase.
@@ -144,20 +178,23 @@ impl Cors {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut allowed = Vec::new();
-        for value in headers {
-            let value = value.as_ref().trim();
-            assert!(
-                value != "*",
-                "CORS wildcard request headers are not supported; list headers explicitly"
-            );
-            let parsed = HeaderName::from_bytes(value.as_bytes())
-                .unwrap_or_else(|_| panic!("`{value}` is not a valid HTTP header name"));
-            allowed.push(parsed.as_str().to_owned());
-        }
-        assert!(!allowed.is_empty(), "CORS allowed headers cannot be empty");
-        self.allowed_headers = allowed;
+        self.allowed_headers = parse_headers(headers).unwrap_or_else(|error| panic!("{error}"));
         self
+    }
+
+    /// Fallible variant of [`Cors::allow_headers`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if the list is empty, contains `*`, or contains
+    /// an invalid HTTP header name.
+    pub fn try_allow_headers<I, S>(mut self, headers: I) -> Result<Self, ConfigError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.allowed_headers = parse_headers(headers)?;
+        Ok(self)
     }
 
     /// Adds response headers that browser scripts may read.
@@ -171,13 +208,23 @@ impl Cors {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        for value in headers {
-            let value = value.as_ref().trim();
-            let parsed = HeaderName::from_bytes(value.as_bytes())
-                .unwrap_or_else(|_| panic!("`{value}` is not a valid HTTP header name"));
-            self.exposed_headers.push(parsed.as_str().to_owned());
-        }
+        self.exposed_headers
+            .extend(parse_exposed_headers(headers).unwrap_or_else(|error| panic!("{error}")));
         self
+    }
+
+    /// Fallible variant of [`Cors::expose_headers`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if any value is not a valid HTTP header name.
+    pub fn try_expose_headers<I, S>(mut self, headers: I) -> Result<Self, ConfigError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.exposed_headers.extend(parse_exposed_headers(headers)?);
+        Ok(self)
     }
 
     /// Allows cookies and HTTP authentication credentials in cross-origin
@@ -194,6 +241,22 @@ impl Cors {
         );
         self.allow_credentials = allow;
         self
+    }
+
+    /// Fallible variant of [`Cors::allow_credentials`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] when enabling credentials together with a
+    /// wildcard origin.
+    pub fn try_allow_credentials(mut self, allow: bool) -> Result<Self, ConfigError> {
+        if allow && self.allow_any_origin {
+            return Err(ConfigError::new(
+                "CORS credentials cannot be combined with a wildcard origin",
+            ));
+        }
+        self.allow_credentials = allow;
+        Ok(self)
     }
 
     /// Sets the preflight cache duration (`Access-Control-Max-Age`).
@@ -340,20 +403,81 @@ impl Cors {
     }
 }
 
-fn normalize_origin(origin: &str) -> String {
+fn normalize_origin(origin: &str) -> Result<String, ConfigError> {
     let origin = origin.trim().trim_end_matches('/');
-    assert!(!origin.is_empty(), "CORS origin must not be empty");
-    assert!(
-        !origin
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control()),
-        "CORS origin must not contain whitespace or control characters"
-    );
-    assert!(
-        HeaderValue::from_str(origin).is_ok(),
-        "CORS origin must be a valid HTTP header value"
-    );
-    origin.to_ascii_lowercase()
+    if origin.is_empty() {
+        return Err(ConfigError::new("CORS origin must not be empty"));
+    }
+    if origin
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        return Err(ConfigError::new(
+            "CORS origin must not contain whitespace or control characters",
+        ));
+    }
+    if HeaderValue::from_str(origin).is_err() {
+        return Err(ConfigError::new(
+            "CORS origin must be a valid HTTP header value",
+        ));
+    }
+    Ok(origin.to_ascii_lowercase())
+}
+
+fn parse_methods<I, S>(methods: I) -> Result<Vec<String>, ConfigError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut allowed = Vec::new();
+    for method in methods {
+        let value = method.as_ref().trim();
+        let parsed = Method::from_bytes(value.as_bytes())
+            .map_err(|_| ConfigError::new(format!("`{value}` is not a valid HTTP method")))?;
+        allowed.push(parsed.as_str().to_owned());
+    }
+    if allowed.is_empty() {
+        return Err(ConfigError::new("CORS allowed methods cannot be empty"));
+    }
+    Ok(allowed)
+}
+
+fn parse_headers<I, S>(headers: I) -> Result<Vec<String>, ConfigError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut allowed = Vec::new();
+    for value in headers {
+        let value = value.as_ref().trim();
+        if value == "*" {
+            return Err(ConfigError::new(
+                "CORS wildcard request headers are not supported; list headers explicitly",
+            ));
+        }
+        let parsed = HeaderName::from_bytes(value.as_bytes())
+            .map_err(|_| ConfigError::new(format!("`{value}` is not a valid HTTP header name")))?;
+        allowed.push(parsed.as_str().to_owned());
+    }
+    if allowed.is_empty() {
+        return Err(ConfigError::new("CORS allowed headers cannot be empty"));
+    }
+    Ok(allowed)
+}
+
+fn parse_exposed_headers<I, S>(headers: I) -> Result<Vec<String>, ConfigError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut exposed = Vec::new();
+    for value in headers {
+        let value = value.as_ref().trim();
+        let parsed = HeaderName::from_bytes(value.as_bytes())
+            .map_err(|_| ConfigError::new(format!("`{value}` is not a valid HTTP header name")))?;
+        exposed.push(parsed.as_str().to_owned());
+    }
+    Ok(exposed)
 }
 
 fn set_allow_origin(headers: &mut HeaderMap, wildcard: bool, origin: &str) {
@@ -411,5 +535,26 @@ mod tests {
     fn wildcard_headers_are_rejected() {
         let result = std::panic::catch_unwind(|| Cors::new().allow_headers(["*"]));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn fallible_builders_return_errors_for_invalid_configuration() {
+        assert!(Cors::new().try_allow_origin("bad origin").is_err());
+        assert!(Cors::new().try_allow_methods(["BAD METHOD"]).is_err());
+        assert!(Cors::new().try_allow_methods(Vec::<&str>::new()).is_err());
+        assert!(Cors::new().try_allow_headers(["*"]).is_err());
+        assert!(Cors::new().try_expose_headers(["bad header"]).is_err());
+        assert!(
+            Cors::new()
+                .try_allow_any_origin()
+                .and_then(|cors| cors.try_allow_credentials(true))
+                .is_err()
+        );
+        let valid = Cors::new()
+            .try_allow_origin("https://app.example.com")
+            .and_then(|cors| cors.try_allow_methods(["GET", "POST"]))
+            .and_then(|cors| cors.try_allow_headers(["content-type"]))
+            .and_then(|cors| cors.try_expose_headers(["x-request-id"]));
+        assert!(valid.is_ok());
     }
 }

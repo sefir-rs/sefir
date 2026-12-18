@@ -537,4 +537,15 @@ async fn config_custom_path_negotiation_instructions_and_production_preflight() 
         .await
         .json::<Value>();
     assert_eq!(unsupported["result"]["protocolVersion"], "2025-06-18");
+
+    assert!(McpConfig::new().try_path("mcp").is_err());
+    assert!(McpConfig::new().try_path("/").is_err());
+    assert!(McpConfig::new().try_bearer_token("").is_err());
+    assert!(McpConfig::new().try_bearer_token("with space").is_err());
+    assert!(
+        McpConfig::new()
+            .try_path("/ok")
+            .and_then(|config| config.try_bearer_token("token"))
+            .is_ok()
+    );
 }

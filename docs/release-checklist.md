@@ -27,15 +27,18 @@ yanked but not replaced), so a mistake costs a version number.
 - [ ] Update `ROADMAP.md` checkboxes and the threat model's status table.
 - [ ] Check README quick start against the actual API.
 - [ ] Confirm every security claim in README/SECURITY has a test or evidence;
-      remove or qualify anything not yet true.
+      remove or qualify anything not yet true. Check auth/MCP/limiter/fuzz
+      claims against current code and tests rather than older notes.
+- [ ] Review `SECURITY.md`, `docs/security/threat-model.md`, and README status
+      text for drift from implemented behavior and CI evidence.
 
 ## 2. Local gates
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo +1.89.0 test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+cargo +1.89.0 test --workspace --all-features --locked
 cargo check -p sefir --no-default-features --lib --tests --locked
 cargo test -p sefir --no-default-features --test minimal --locked
 cargo check -p sefir --features client --all-targets --locked
@@ -49,7 +52,11 @@ cargo test -p sefir-data --test postgres --locked  # skips cleanly without DATAB
 cargo test -p sefir --features data --test data --locked
 cargo test -p sefir-cli --locked
 cargo check -p sefir-example-production --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo machete --with-metadata --skip crates/sefir-cli/templates
+cargo build -p sefir --all-features --locked
+mdbook build docs/book -d target/mdbook
+mdbook test docs/book -L target/debug/deps
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
 cargo audit
 cargo deny check
 ```

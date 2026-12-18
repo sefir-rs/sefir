@@ -53,9 +53,37 @@ pub struct HealthReport {
 }
 
 impl HealthReport {
-    /// Converts the report into the JSON body returned by `/readyz`.
+    /// Converts the report into the public JSON body returned by `/readyz`.
+    ///
+    /// Check failure details are omitted so internal dependency errors are not
+    /// exposed to unauthenticated readiness callers. Use
+    /// [`HealthReport::to_detailed_json`] only for trusted/internal callers.
     #[must_use]
     pub fn to_json(&self) -> Value {
+        let checks: serde_json::Map<String, Value> = self
+            .checks
+            .iter()
+            .map(|outcome| {
+                let value = if outcome.healthy {
+                    json!({ "status": "ok" })
+                } else {
+                    json!({ "status": "unhealthy" })
+                };
+                (outcome.name.clone(), value)
+            })
+            .collect();
+        json!({
+            "status": if self.healthy { "ok" } else { "unhealthy" },
+            "checks": checks,
+        })
+    }
+
+    /// Converts the report into JSON including check failure details.
+    ///
+    /// Only use this for trusted/internal callers; the default `/readyz`
+    /// handler omits details.
+    #[must_use]
+    pub fn to_detailed_json(&self) -> Value {
         let checks: serde_json::Map<String, Value> = self
             .checks
             .iter()
@@ -145,6 +173,7 @@ impl HealthRegistry {
                     detail: None,
                 }),
                 Err(detail) => {
+                    tracing::error!(check = %name, detail = %detail, "readiness check failed");
                     healthy = false;
                     checks.push(CheckOutcome {
                         name: name.clone(),
@@ -164,7 +193,9 @@ pub async fn liveness() -> Response {
 }
 
 /// Readiness handler: runs all checks in the `HealthRegistry` application
-/// state and returns `200 OK` or `503 Service Unavailable` with a JSON body.
+/// state and returns `200 OK` or `503 Service Unavailable` with a redacted
+/// JSON body (status and per-check status only; check error details are logged
+/// server-side and omitted).
 pub async fn readiness(State(registry): State<HealthRegistry>) -> Response {
     let report = registry.check_all().await;
     let status = if report.healthy {
@@ -173,6 +204,20 @@ pub async fn readiness(State(registry): State<HealthRegistry>) -> Response {
         StatusCode::SERVICE_UNAVAILABLE
     };
     (status, Json(report.to_json())).into_response()
+}
+
+/// Readiness handler variant that includes check failure details.
+///
+/// Only mount this for trusted/internal monitoring callers; prefer
+/// [`readiness`] for orchestrator/public health endpoints.
+pub async fn readiness_detailed(State(registry): State<HealthRegistry>) -> Response {
+    let report = registry.check_all().await;
+    let status = if report.healthy {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(report.to_detailed_json())).into_response()
 }
 
 #[cfg(test)]
@@ -186,17 +231,20 @@ mod tests {
         assert!(report.healthy);
         assert_eq!(report.checks.len(), 1);
         assert_eq!(report.to_json()["status"], "ok");
+        assert_eq!(report.to_detailed_json()["status"], "ok");
     }
 
     #[tokio::test]
-    async fn reports_unhealthy_check_detail() {
+    async fn public_report_omits_unhealthy_check_detail() {
         let registry = HealthRegistry::new()
             .with_check_fn("db", || async { Err("connection refused".to_owned()) });
         let report = registry.check_all().await;
         assert!(!report.healthy);
         assert_eq!(report.to_json()["status"], "unhealthy");
+        assert_eq!(report.to_json()["checks"]["db"]["status"], "unhealthy");
+        assert!(report.to_json()["checks"]["db"].get("detail").is_none());
         assert_eq!(
-            report.to_json()["checks"]["db"]["detail"],
+            report.to_detailed_json()["checks"]["db"]["detail"],
             "connection refused"
         );
     }

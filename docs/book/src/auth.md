@@ -3,14 +3,19 @@
 Enable the default `auth` feature and register an `AuthService`:
 
 ```rust
+# extern crate sefir;
 use std::sync::Arc;
 use sefir::prelude::*;
 
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let sessions = SessionManager::in_memory(SessionConfig::default())?;
 let auth = AuthService::new()
     .with_sessions(sessions)
     .with_audit_sink(Arc::new(MemoryAuditSink::new()));
 let app = App::new().auth(auth);
+# let _ = app;
+# Ok(())
+# }
 ```
 
 Included primitives:

@@ -86,9 +86,10 @@ pub use sefir_auth::{
     RedisApiKeyStore, RedisLoginLimiter, RedisRecentAuth, RedisRefreshTokenStore, RedisSessionStore,
 };
 pub use sefir_core::{
-    ApiError, ApiResult, FieldError, Json, Method, Multipart, MultipartField, MultipartLimits,
-    NoContent, PROBLEM_TYPE_BASE, Path, ProblemDetails, Query, Schema, Secret, SefirState, State,
-    Validate, Validated, ValidationErrors, is_valid_email, problem_type_uri, routes,
+    ApiError, ApiResult, ConfigError, FieldError, Json, Method, Multipart, MultipartField,
+    MultipartLimits, NoContent, PROBLEM_TYPE_BASE, Path, ProblemDetails, Query, Schema, Secret,
+    SefirState, State, Validate, Validated, ValidationErrors, is_valid_email, problem_type_uri,
+    routes,
 };
 #[cfg(feature = "data")]
 pub use sefir_data::{
@@ -137,8 +138,8 @@ pub mod prelude {
         RedisSessionStore,
     };
     pub use sefir_core::{
-        ApiError, ApiResult, Json, Multipart, MultipartField, MultipartLimits, NoContent, Path,
-        Query, Schema, Secret, State, Validate, Validated,
+        ApiError, ApiResult, ConfigError, Json, Multipart, MultipartField, MultipartLimits,
+        NoContent, Path, Query, Schema, Secret, State, Validate, Validated,
     };
     #[cfg(feature = "data")]
     pub use sefir_data::{

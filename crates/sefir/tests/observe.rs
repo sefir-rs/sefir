@@ -53,16 +53,34 @@ async fn observe_mounts_metrics_liveness_and_readiness() {
 }
 
 #[tokio::test]
-async fn failing_readiness_returns_503_and_reports_the_check() {
-    let client = TestClient::new(App::new().routes(routes![ping]).observe(
-        ObserveConfig::new().health_check("database", || async { Err("down".to_owned()) }),
-    ));
+async fn failing_readiness_returns_503_and_redacts_details_by_default() {
+    let client = TestClient::new(
+        App::new().routes(routes![ping]).observe(
+            ObserveConfig::new()
+                .health_check("database", || async { Err("secret db detail".to_owned()) }),
+        ),
+    );
 
     let ready = client.get("/readyz").send().await;
     assert_eq!(ready.status(), 503);
     let body = ready.json::<Value>();
     assert_eq!(body["status"], "unhealthy");
-    assert_eq!(body["checks"]["database"]["detail"], "down");
+    assert_eq!(body["checks"]["database"]["status"], "unhealthy");
+    assert!(body["checks"]["database"].get("detail").is_none());
+
+    let detailed = TestClient::new(
+        App::new().routes(routes![ping]).observe(
+            ObserveConfig::new()
+                .expose_check_details(true)
+                .health_check("database", || async { Err("secret db detail".to_owned()) }),
+        ),
+    );
+    let ready = detailed.get("/readyz").send().await;
+    assert_eq!(ready.status(), 503);
+    assert_eq!(
+        ready.json::<Value>()["checks"]["database"]["detail"],
+        "secret db detail"
+    );
 }
 
 #[tokio::test]
