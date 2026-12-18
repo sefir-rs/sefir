@@ -265,6 +265,36 @@ Streamable HTTP client (Claude Code, Cursor, Codex, ...) at that URL; a generic
   middleware limits still apply. See
   [ADR-0013](docs/adr/0013-mcp-endpoint.md).
 
+### Rust development MCP server (`rust-mcp-server`)
+
+The repository root `.mcp.json` (also copied to
+`examples/secure-api/.mcp.json`) configures the third-party
+[`rust-mcp-server`](https://github.com/Vaiz/rust-mcp-server) alongside Sefir's
+endpoint, giving AI clients cargo/rustc/rustup tools for this workspace:
+
+```bash
+cargo install rust-mcp-server
+```
+
+```json
+{
+  "mcpServers": {
+    "rust-mcp-server": {
+      "type": "stdio",
+      "command": "rust-mcp-server",
+      "args": ["--workspace", "."]
+    }
+  }
+}
+```
+
+`rust-mcp-server` is optional developer tooling, not part of Sefir's runtime.
+It exposes mutating Rust development commands (`cargo add`/`remove`/`update`,
+`rustup` toolchain changes, and similar tools) with your OS user's privileges;
+connect it only to trusted MCP clients and restrict tools with
+`--disable-tool <name>` if needed. It defaults to stdio; its optional
+`--features http` mode binds localhost without TLS or authentication.
+
 ## Authentication quick tour
 
 ```rust

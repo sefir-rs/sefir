@@ -141,6 +141,11 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   helpers and new `RedisRecentAuth`/`RedisLoginLimiter` (Redis TTL recent-auth
   windows; Lua + Redis TIME lockout with hashed normalized accounts, TTL,
   expiry reset, success clearing); live Redis/PostgreSQL tests (ADR-0019).
+- Development tooling: root `.mcp.json` and `examples/secure-api/.mcp.json`
+  configure the optional third-party `rust-mcp-server` (stdio, workspace
+  `--workspace .`) alongside Sefir's `/mcp` endpoint, with install and
+  security guidance in README. The server exposes cargo/rustc/rustup tools and
+  is not part of Sefir's runtime.
 - SeaORM adoption (ADR-0020): `sefir-data::Database` now wraps SeaORM
   `DatabaseConnection` (`connection()`, `Deref`, `ping`, `begin`, `close`),
   migrations run in SeaORM transactions with checksum tracking, `Tx` wraps

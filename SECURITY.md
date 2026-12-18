@@ -321,6 +321,12 @@ internet-facing hardened software:
   or protect it at the edge/network layer, and leave it disabled in production
   unless `allow_in_production(true)` is intentional. It does not verify that
   handlers enforce authorization.
+- `rust-mcp-server` is an optional third-party developer tool configured in
+  the root and example `.mcp.json` files, not part of the Sefir runtime. It
+  can run cargo/rustc/rustup commands (including dependency, toolchain, and
+  file-changing tools) with the local user's privileges; connect it only to
+  trusted MCP clients and restrict tools with `--disable-tool` when needed.
+  Its optional `http` feature serves localhost without TLS or authentication.
 - The admin panel is a demo/reference template: accounts and stores are
   in-memory, demo passwords are public, there is no recent-reauth gate for
   issuing API keys or revoking sessions, there is no user CRUD/pagination, and

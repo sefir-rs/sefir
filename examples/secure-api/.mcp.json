@@ -3,6 +3,11 @@
     "sefir-secure-api": {
       "type": "http",
       "url": "http://127.0.0.1:3000/mcp"
+    },
+    "rust-mcp-server": {
+      "type": "stdio",
+      "command": "rust-mcp-server",
+      "args": ["--workspace", "."]
     }
   }
 }
