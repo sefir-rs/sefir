@@ -4,6 +4,9 @@ Sefir ships in small, gated releases. The detailed engineering plan lives with
 the maintainers; this file is the public summary. Dates are deliberately absent:
 a phase ends when its gate is met, not when a calendar says so.
 
+> Detailed baseline and remediation plan from the 2026-12-18 Rust MCP review:
+> [docs/plans/2026-12-18-framework-rust-mcp-plan.md](docs/plans/2026-12-18-framework-rust-mcp-plan.md).
+
 ## v0.1 — Typed core (current, experimental)
 
 **Goal:** make the core developer experience real and prove it end to end.
