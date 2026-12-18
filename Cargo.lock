@@ -2396,6 +2396,7 @@ dependencies = [
  "cookie",
  "ed25519-dalek",
  "getrandom 0.4.4",
+ "hmac 0.13.0",
  "http",
  "jsonwebtoken",
  "sefir-core",

@@ -59,16 +59,16 @@ pub use mcp::McpConfig;
 #[cfg(feature = "auth")]
 pub use sefir_auth::{
     API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, Argon2Calibration, AuditAction,
-    AuditEvent, AuditOutcome, AuditSink, AuthContext, AuthError, AuthMethod, AuthService, AuthUser,
-    CSRF_HEADER, DecodingKey, EncodingKey, IssuedApiKey, IssuedMfaChallenge, IssuedRefreshToken,
-    IssuedSession, IssuedSessionTokens, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig,
-    JwtVerifier, LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig,
-    MemoryApiKeyStore, MemoryAuditSink, MemoryRefreshTokenStore, MemorySessionStore, MfaChallenge,
-    MfaChallengeConfig, MfaChallengeManager, NoopAuditSink, OptionalAuthUser, PasswordHasher, Rbac,
-    RecentAuth, RecoveryCodes, RefreshConfig, RefreshRotation, RefreshTokenManager,
-    RefreshTokenRecord, RefreshTokenStore, SessionConfig, SessionManager, SessionRecord,
-    SessionStore, TokenClaims, TotpAlgorithm, TotpConfig, TotpEnrollment, TotpSecretCipher,
-    enroll_totp, find_recovery_code, generate_totp, verify_totp,
+    AuditEvent, AuditFileReport, AuditOutcome, AuditSink, AuthContext, AuthError, AuthMethod,
+    AuthService, AuthUser, CSRF_HEADER, DecodingKey, EncodingKey, FileAuditSink, IssuedApiKey,
+    IssuedMfaChallenge, IssuedRefreshToken, IssuedSession, IssuedSessionTokens, JwtAlgorithm,
+    JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, LinkedRefreshRotation, LoginDecision,
+    LoginLimiter, LoginLimiterConfig, MemoryApiKeyStore, MemoryAuditSink, MemoryRefreshTokenStore,
+    MemorySessionStore, MfaChallenge, MfaChallengeConfig, MfaChallengeManager, NoopAuditSink,
+    OptionalAuthUser, PasswordHasher, Rbac, RecentAuth, RecoveryCodes, RefreshConfig,
+    RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig,
+    SessionManager, SessionRecord, SessionStore, TokenClaims, TotpAlgorithm, TotpConfig,
+    TotpEnrollment, TotpSecretCipher, enroll_totp, find_recovery_code, generate_totp, verify_totp,
 };
 #[cfg(feature = "oidc")]
 pub use sefir_auth::{
@@ -104,15 +104,16 @@ pub mod prelude {
     pub use crate::{App, routes};
     #[cfg(feature = "auth")]
     pub use sefir_auth::{
-        ApiKeyManager, ApiKeyRecord, Argon2Calibration, AuditAction, AuditEvent, AuditOutcome,
-        AuditSink, AuthMethod, AuthService, AuthUser, CSRF_HEADER, EncodingKey, JwtAlgorithm,
-        JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, LinkedRefreshRotation, LoginDecision,
-        LoginLimiter, LoginLimiterConfig, MemoryApiKeyStore, MemoryAuditSink,
-        MemoryRefreshTokenStore, MemorySessionStore, MfaChallengeConfig, MfaChallengeManager,
-        OptionalAuthUser, PasswordHasher, Rbac, RecentAuth, RecoveryCodes, RefreshConfig,
-        RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore, SessionConfig,
-        SessionManager, SessionRecord, SessionStore, TotpAlgorithm, TotpConfig, TotpEnrollment,
-        TotpSecretCipher, enroll_totp, find_recovery_code, generate_totp, verify_totp,
+        ApiKeyManager, ApiKeyRecord, Argon2Calibration, AuditAction, AuditEvent, AuditFileReport,
+        AuditOutcome, AuditSink, AuthMethod, AuthService, AuthUser, CSRF_HEADER, EncodingKey,
+        FileAuditSink, JwtAlgorithm, JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier,
+        LinkedRefreshRotation, LoginDecision, LoginLimiter, LoginLimiterConfig, MemoryApiKeyStore,
+        MemoryAuditSink, MemoryRefreshTokenStore, MemorySessionStore, MfaChallengeConfig,
+        MfaChallengeManager, OptionalAuthUser, PasswordHasher, Rbac, RecentAuth, RecoveryCodes,
+        RefreshConfig, RefreshRotation, RefreshTokenManager, RefreshTokenRecord, RefreshTokenStore,
+        SessionConfig, SessionManager, SessionRecord, SessionStore, TotpAlgorithm, TotpConfig,
+        TotpEnrollment, TotpSecretCipher, enroll_totp, find_recovery_code, generate_totp,
+        verify_totp,
     };
     #[cfg(feature = "oidc")]
     pub use sefir_auth::{OidcClient, OidcError, OidcLoginTransaction};

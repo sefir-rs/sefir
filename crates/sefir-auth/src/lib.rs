@@ -7,6 +7,7 @@
 
 mod api_key;
 mod audit;
+mod audit_file;
 mod crypto;
 mod error;
 mod jwt;
@@ -26,6 +27,7 @@ pub use api_key::{
     API_KEY_PREFIX, ApiKeyManager, ApiKeyRecord, ApiKeyStore, IssuedApiKey, MemoryApiKeyStore,
 };
 pub use audit::{AuditAction, AuditEvent, AuditOutcome, AuditSink, MemoryAuditSink, NoopAuditSink};
+pub use audit_file::{AuditFileReport, FileAuditSink};
 pub use error::AuthError;
 pub use jsonwebtoken::{Algorithm as JwtAlgorithm, DecodingKey, EncodingKey};
 pub use jwt::{JwtConfig, JwtIssuer, JwtIssuerConfig, JwtVerifier, TokenClaims};

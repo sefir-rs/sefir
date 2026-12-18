@@ -164,7 +164,13 @@ Currently implemented across the v0.1 core and the v0.2 security baseline
   store atomicity contract.
 - **Audit hooks:** `AuditSink` receives secret-free events
   (`authentication_succeeded`, `authentication_failed`, `csrf_failed`, plus
-  application-emitted login/logout/refresh events). Events carry action,
+  application-emitted login/logout/refresh events) and `FileAuditSink`
+  persists them as append-only JSON Lines with a per-record HMAC-SHA256 chain
+  (key `Secret` >= 32 bytes, mode `0600`, existing files verified before
+  append, fail-closed on write failure, `sync_data` per record, independent
+  `verify_file` report with tail anchor). Tail truncation needs external
+  anchoring and the sink assumes one writing process per file; no key rotation
+  yet. Events carry action,
   outcome, timestamp, optional subject/method, and a stable reason code; no
   field exists for passwords, tokens, cookies, or authorization headers. Tests
   assert serialized audit output never contains session, CSRF, refresh, or API
@@ -330,9 +336,10 @@ internet-facing hardened software:
   handlers); sessions created independently of `RefreshTokenManager` are not
   tracked. A custom `RefreshTokenStore` must implement `family_session_ids`
   and a custom `SessionStore` must implement `delete_by_id` for linked
-  revocation to work. The audit sink is a hook only: no durable,
-  tamper-evident sink ships with the framework, and `MemoryAuditSink` is for
-  tests/demos.
+  revocation to work. `FileAuditSink` is a durable tamper-evident single-file
+  sink (one writer process per file; tail anchor externally for truncation
+  detection; rotate by starting a new file/key); `MemoryAuditSink` is for
+  tests/demos, and no batched/remote audit collector ships yet.
 - CSRF protection uses a per-session synchronizer token returned once in the
   session-creation response, not a double-submit cookie. Clients must keep it
   out of persistent web storage where possible and send it in `X-CSRF-Token`

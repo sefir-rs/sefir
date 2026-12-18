@@ -1,6 +1,6 @@
 # Sefir Threat Model (v0.3 development)
 
-- **Version:** 1.14 (v0.3 auth core, refresh rotation + linked-session revocation, audit hooks, OIDC PKCE client, MFA helpers + challenge manager + encrypted TOTP secret storage + `secure-api` ceremony, per-account login limiter, Argon2 calibration, expanded production preflight, embedded admin panel template + admin APIs, read-only MCP endpoint with optional bearer token, bounded multipart uploads, recent re-authentication for sensitive actions)
+- **Version:** 1.15 (v0.3 auth core, refresh rotation + linked-session revocation, audit hooks + durable HMAC-chained file sink, OIDC PKCE client, MFA helpers + challenge manager + encrypted TOTP secret storage + `secure-api` ceremony, per-account login limiter, Argon2 calibration, expanded production preflight, embedded admin panel template + admin APIs, read-only MCP endpoint with optional bearer token, bounded multipart uploads, recent re-authentication for sensitive actions)
 - **Last updated:** 2026-12-16
 - **Owner:** Sefir maintainers
 - **Review trigger:** every release, and any change to extractors, validation,
@@ -122,9 +122,10 @@ exists but gaps remain), **Planned** (not present; scheduled).
 - **Not internet-ready without an edge:** security headers, CORS, limits, rate
   limiting, timeouts, panic catching, trusted-proxy handling, OIDC PKCE, refresh
   rotation with linked-session revocation, MFA helpers plus an example login
-  ceremony, and audit hooks are in place, but durable stores/audit sinks,
-  built-in framework login endpoints, encrypted MFA secret storage, and a
-  complete fail-closed production profile are still missing. The current
+  ceremony, audit hooks plus a durable HMAC-chained file sink, and
+  encrypted MFA secret storage are in place, but durable auth stores/remote
+  audit collection, built-in framework login endpoints, and a complete
+  fail-closed production profile are still missing. The current
   `validate_production` preflight checks host allowlist, timeout, global rate
   limit, CSP/nosniff/HSTS, HTTPS detection, and docs. Use only behind a
   hardened edge or in local/development environments.
@@ -160,8 +161,10 @@ exists but gaps remain), **Planned** (not present; scheduled).
   reduce risk, and the token alone cannot authenticate without the HttpOnly
   session cookie). Argon2 calibration measures the machine it runs on and
   returns best-effort bounded parameters; it is not a substitute for tuning and
-  re-checking on the production CPU class. Audit events are emitted through a pluggable sink
-  only; no durable/tamper-evident sink ships. Cookie CSRF uses a per-session
+  re-checking on the production CPU class. `FileAuditSink` provides durable
+  HMAC-chained lines, but assumes one writing process per file, has no key
+  rotation, and tail truncation needs external anchoring; no remote/batched
+  collector ships. Cookie CSRF uses a per-session
   synchronizer token returned in the login response body; it must be kept away
   from persistent storage where possible and is enforced only when an auth
   extractor runs. Refresh tokens are returned in the example's JSON bodies;
@@ -252,7 +255,7 @@ exists but gaps remain), **Planned** (not present; scheduled).
 | Sessions and CSRF | `sefir-auth` `session::tests`: cookie hardening/parsing/clearing, idle/absolute expiry and revocation, CSRF binding/constant-time comparison; facade `tests/auth.rs`: login failure uniformity, missing/wrong CSRF rejection, cross-user token rejection, logout invalidation, optional-auth CSRF enforcement | DB/Redis session store tests; session-fixation/rotation-after-login tests; ZAP/browser CSRF tests |
 | API keys | `sefir-auth` `api_key::tests`: hashed storage/redaction, tampering/malformed rejection, expiry deletion, revocation | DB store tests; API-key flow in `secure-api` |
 | Refresh tokens and linked sessions | `sefir-auth` `refresh::tests`: rotation chain/family preservation, replay-triggered family revocation, isolation of other families, expiry/revocation/malformed rejection, concurrent-rotation fail-closed, linked session creation/rotation (previous session revoked) and reuse revocation of active linked sessions; `examples/secure-api` tests: rotation, pre-rotation cookie rejected, replay `401`, descendant revoked, active linked session rejected after reuse, audit actions | DB/Redis store atomicity and `family_session_ids`/`delete_by_id` tests |
-| Audit hooks | `sefir-auth` `audit::tests`, facade `tests/auth.rs::authentication_events_are_audited_without_credentials`, `examples/secure-api` audit test (events contain actions/subjects; serialized output contains no cookie/CSRF/refresh/API-key/password) | Durable tamper-evident sink integration; log pipeline redaction tests |
+| Audit hooks | `sefir-auth` `audit::tests`, `audit_file::tests` (HMAC chain append/reopen/verify, wrong key, reorder, middle deletion, event edit, tail truncation anchor difference, redaction, concurrent writes), facade `tests/auth.rs::authentication_events_are_audited_without_credentials`, `examples/secure-api` audit test (events contain actions/subjects; serialized output contains no cookie/CSRF/refresh/API-key/password) | External tail anchoring integration, batched/remote forwarding, file key rotation procedure, log pipeline redaction tests |
 | MFA helpers and ceremony | `sefir-auth` `mfa::tests`: RFC 6238 SHA-1/SHA-256/SHA-512 test vectors, enrollment URL/secret shape + Debug redaction, replay step rejection, skew window, malformed/wrong codes, recovery-code normalization/constant-time lookup/removal, `generate_totp` roundtrip, challenge single-use/expiry/redaction, invalid config/secret rejection; `totp_cipher::tests`: roundtrip, unique nonces, subject/key binding, tamper/malformed rejection, key export/import, redaction; `examples/secure-api` test: authenticated enrollment + CSRF, duplicate-enroll `409`, login challenge without cookie, challenge consumed before verification, TOTP replay rejection, recovery-code normalization + one-time use, audit actions, secret-free audit output | Built-in framework MFA login helper, durable KMS/secret-manager key lifecycle and rotation, recent-reauth enrollment, DB/Redis-backed challenge store with atomic consume, concurrent recovery-code consumption test |
 | Per-account login limiter | `sefir-auth` `throttle::tests`: lockout after max failures, unlock/reset after lockout, account isolation and normalization, failure-window reset, success clearing, invalid config; `examples/secure-api` test: lockout of alice, bob unaffected, unknown usernames throttled identically | Shared/DB-backed counter tests; risk-based challenge / DoS-resistance review |
 | OIDC / PKCE | `sefir-auth` `oidc::tests` with a local mock provider: discovery + PKCE S256 authorization URL, happy-path code exchange and ID token; state/expiry/missing-code rejection before token exchange; wrong nonce/azp/signature; at_hash helper; token endpoint error and verifier/challenge mismatch; transaction redaction; multi-audience + azp acceptance | Live-provider interoperability (RSA/EC, discovery failure matrix), app callback example with single-use transaction deletion, provider refresh/back-channel logout handling |

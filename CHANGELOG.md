@@ -134,6 +134,11 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   constant-time comparison on every MCP request; failures return `401`
   Problem Details with `WWW-Authenticate: Bearer`; tests cover missing,
   malformed, wrong, and valid tokens plus notifications.
+- Durable audit sink: `FileAuditSink`/`AuditFileReport` in `sefir-auth`
+  (append-only JSON Lines, HMAC-SHA256 chained records, verified reopen,
+  constant-time MAC checks, fail-closed writes and health, 0600 creation,
+  `Secret` keys, redacted Debug, independent `verify_file`, concurrent-write
+  test; ADR-0016).
 - Recent re-authentication: `RecentAuth` in `sefir-auth` (bounded per-session
   freshness windows, pruning, redacted Debug); `examples/secure-api`
   `/auth/reauthenticate` (password + optional single-use TOTP/recovery
@@ -210,8 +215,8 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   ADR-0009 (MFA helpers and per-account login throttling), ADR-0010
   (Argon2id parameter calibration), ADR-0011 (embedded admin panel
   template), ADR-0012 (encrypted TOTP secret storage), ADR-0013 (read-only
-  MCP endpoint), ADR-0014 (bounded multipart uploads), and ADR-0015 (recent
-  re-authentication).
+  MCP endpoint), ADR-0014 (bounded multipart uploads), ADR-0015 (recent
+  re-authentication), and ADR-0016 (durable tamper-evident audit sink).
 
 ### Added
 

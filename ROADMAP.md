@@ -187,10 +187,14 @@ pass; no unaccepted ZAP findings; a week of clean nightly fuzzing.
       (XChaCha20-Poly1305, random 24-byte nonce, subject-bound AAD, versioned
       format, redacted/zeroized keys, tamper/wrong-key/wrong-subject tests),
       wired into `examples/secure-api` MFA enrollment/verification.
+- [x] Durable, tamper-evident audit sink: `FileAuditSink` append-only JSONL
+      with HMAC-SHA256 chain, sequence and previous-HMAC binding, fail-closed
+      open/verification and write health, 0600 creation, `Secret` key,
+      independent `verify_file` tail anchor, docs/tests (ADR-0016).
 - [ ] Built-in MFA framework helpers beyond the example; DB/Redis-backed
-      session, refresh, and API-key stores; durable production audit sink;
-      persistent KMS/secret-manager key lifecycle and rotation for TOTP
-      secrets; recent-reauth enrollment/admin flow.
+      session, refresh, and API-key stores; shared recent-auth store; key
+      rotation/batched forwarding for audit files; persistent
+      KMS/secret-manager key lifecycle and rotation for TOTP secrets.
 - [x] Session/refresh linkage: `RefreshTokenManager::with_sessions`,
       `issue_with_session`/`rotate_with_session`, linked session ids on refresh
       records, previous-session revocation on rotation, and revocation of every
