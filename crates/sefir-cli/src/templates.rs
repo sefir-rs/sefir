@@ -1,17 +1,17 @@
 //! Embedded project templates and file rendering.
 
-const MINIMAL_CARGO: &str = include_str!("../templates/minimal/Cargo.toml");
+const MINIMAL_CARGO: &str = include_str!("../templates/minimal/Cargo.toml.tpl");
 const MINIMAL_GITIGNORE: &str = include_str!("../templates/minimal/.gitignore");
 const MINIMAL_README: &str = include_str!("../templates/minimal/README.md");
 const MINIMAL_MAIN: &str = include_str!("../templates/minimal/src/main.rs");
 
-const REST_CARGO: &str = include_str!("../templates/rest/Cargo.toml");
+const REST_CARGO: &str = include_str!("../templates/rest/Cargo.toml.tpl");
 const REST_GITIGNORE: &str = include_str!("../templates/rest/.gitignore");
 const REST_README: &str = include_str!("../templates/rest/README.md");
 const REST_MAIN: &str = include_str!("../templates/rest/src/main.rs");
 const REST_LIB: &str = include_str!("../templates/rest/src/lib.rs");
 
-const PRODUCTION_CARGO: &str = include_str!("../templates/production/Cargo.toml");
+const PRODUCTION_CARGO: &str = include_str!("../templates/production/Cargo.toml.tpl");
 const PRODUCTION_GITIGNORE: &str = include_str!("../templates/production/.gitignore");
 const PRODUCTION_ENV: &str = include_str!("../templates/production/.env.example");
 const PRODUCTION_README: &str = include_str!("../templates/production/README.md");
