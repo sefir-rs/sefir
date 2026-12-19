@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Intentional test-only private key fixtures in OIDC unit tests"
+regexTarget = "line"
+regexes = [
+  '''const (RSA|EC)_TEST_PEM: &str = r#"-----BEGIN PRIVATE KEY-----''',
+]

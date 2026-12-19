@@ -184,11 +184,18 @@ jobs:
         with:
           tool: mdbook
       - name: Build sefir for guide doc tests
-        run: cargo build -p sefir --all-features --locked
+        run: |
+          cargo build -p sefir --all-features --locked
+          mkdir -p target/mdbook-deps
+          # Rust 1.99+ may place artifacts outside target/debug/deps, so collect
+          # the hashed rlib/rmeta/proc-macro files from wherever cargo put them.
+          find target/debug -type f \
+            \( -name 'lib*-*.rlib' -o -name 'lib*-*.rmeta' -o -name 'lib*-*.so' \) \
+            -exec cp -t target/mdbook-deps {} +
       - name: Build guide
         run: mdbook build docs/book -d target/mdbook
       - name: Test guide Rust code blocks
-        run: mdbook test docs/book -L target/debug/deps
+        run: mdbook test docs/book -L target/mdbook-deps
 
   security:
     name: Dependencies and secrets
@@ -209,6 +216,10 @@ jobs:
       - name: Duplicate dependency report
         run: cargo tree --workspace --all-features --duplicates --locked
       - name: Secret scan
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" detect --source . --config .gitleaks.toml \
+            --no-banner --redact --exit-code 1
