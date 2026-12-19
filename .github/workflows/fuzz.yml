@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eebf2fc2e0c364c # v2.91.2
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-fuzz
       - name: Run ${{ matrix.target }} for two minutes

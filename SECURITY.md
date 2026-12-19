@@ -41,14 +41,13 @@ to remain anonymous. There is currently no paid bug bounty.
 ## Supported versions
 
 Sefir is pre-1.0. Only the latest published minor line receives security fixes
-(for example, `0.3.x` while `0.3` is current). Older minor lines are not
+(for example, `0.1.x` while `0.1` is current). Older minor lines are not
 maintained. Security fixes may include breaking changes where necessary to
 protect users; such changes are called out in the advisory and changelog.
 
 | Version | Supported |
 |---|---|
-| `0.3.x` (development, not yet published) | Current development line; best effort |
-| `0.2.x` / `0.1.x` (experimental) | Local bootstrap only; no public release yet |
+| `0.1.x` (initial public release) | Current line; best effort |
 | `< 0.1` | No |
 
 A formal support-window policy will be published with 1.0.
@@ -58,8 +57,7 @@ A formal support-window policy will be published with 1.0.
 The project is built in layers; see [the threat model](docs/security/threat-model.md)
 for controls, status, and known gaps.
 
-Currently implemented across the v0.1 core and the v0.2 security baseline
-(local working tree, unreleased):
+Currently implemented in the v0.1.0 release:
 
 - **Memory safety:** all workspace crates forbid `unsafe` code
   (`#![forbid(unsafe_code)]`). HTTP parsing and async I/O come from Tokio,

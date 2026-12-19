@@ -534,13 +534,23 @@ mod tests {
     #[async_trait]
     impl AuditBatchForwarder for RecordingForwarder {
         async fn send(&self, events: &[AuditEvent]) -> Result<(), String> {
-            if self
-                .fail_first
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
-                    remaining.checked_sub(1)
-                })
-                .is_ok()
-            {
+            let mut remaining = self.fail_first.load(Ordering::SeqCst);
+            let mut should_fail = false;
+            while remaining > 0 {
+                match self.fail_first.compare_exchange_weak(
+                    remaining,
+                    remaining - 1,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => {
+                        should_fail = true;
+                        break;
+                    }
+                    Err(actual) => remaining = actual,
+                }
+            }
+            if should_fail {
                 return Err("transient collector outage".to_owned());
             }
             self.batches.lock().expect("lock").push(events.to_vec());

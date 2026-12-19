@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While Sefir is in `0.x`, minor releases may contain breaking changes.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-19
 
 ### Added
 
@@ -373,8 +373,6 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   (SeaORM data layer and PostgreSQL auth stores), and ADR-0021 (production
   hardening slice).
 
-### Added
-
 - RFC 7239 `Forwarded` header parser in `sefir-security` (preferred over
   `X-Forwarded-For`/`X-Forwarded-Proto` when present from a trusted proxy; a
   single unambiguous `proto=https` enables HSTS; malformed values fail closed
@@ -420,6 +418,18 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
 - Nightly fuzz workflow `.github/workflows/fuzz.yml` running the `email`,
   `validation`, and `route_paths` targets on a schedule and uploading crash
   artifacts.
+- Initial workspace: `sefir`, `sefir-core`, `sefir-macros`, and `sefir-openapi`.
+- Route attribute macros (`#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`)
+  with explicit `routes![...]` registration.
+- Typed `State`, `Json`, `Path`, `Query`, and `Validated` extractors that return
+  RFC 9457 Problem Details on rejection.
+- Derive macros for runtime validation (`Validate`) and JSON Schema (`Schema`)
+  from a single set of `#[validate(...)]` constraints.
+- Automatic OpenAPI 3.1 document generation and Scalar-based documentation UI.
+- Request ID propagation, tracing layer, graceful shutdown, and an in-memory
+  test client.
+- `examples/hello` and `examples/todo` with end-to-end tests.
+- Project governance and security documents, ADRs, threat model, and CI.
 
 ### Changed
 
@@ -441,20 +451,3 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
 - Route `status = ...` options now set the runtime success status for handlers
   that return `200 OK`; error responses and explicit non-200 statuses are left
   unchanged.
-
-## [0.1.0] - not yet published
-
-### Added
-
-- Initial workspace: `sefir`, `sefir-core`, `sefir-macros`, and `sefir-openapi`.
-- Route attribute macros (`#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`)
-  with explicit `routes![...]` registration.
-- Typed `State`, `Json`, `Path`, `Query`, and `Validated` extractors that return
-  RFC 9457 Problem Details on rejection.
-- Derive macros for runtime validation (`Validate`) and JSON Schema (`Schema`)
-  from a single set of `#[validate(...)]` constraints.
-- Automatic OpenAPI 3.1 document generation and Scalar-based documentation UI.
-- Request ID propagation, tracing layer, graceful shutdown, and an in-memory
-  test client.
-- `examples/hello` and `examples/todo` with end-to-end tests.
-- Project governance and security documents, ADRs, threat model, and CI.
