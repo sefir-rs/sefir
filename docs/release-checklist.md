@@ -81,37 +81,29 @@ crates can only succeed after lower crates are published (or in a temporary
 registry). Publish in dependency order:
 
 1. `sefir-core`
-2. `sefir-macros`
+2. `sefir-data`
 3. `sefir-security`
 4. `sefir-auth`
-5. `sefir-openapi`
-6. `sefir-data`
-7. `sefir-observe`
+5. `sefir-macros`
+6. `sefir-observe`
+7. `sefir-openapi`
 8. `sefir`
 9. `sefir-cli`
+
+`sefir-data` must come before `sefir-auth` because `sefir-auth` depends on it.
+crates.io rate-limits new crates (about one every 10 minutes after the first
+burst), so expect HTTP 429 responses and wait until the time in the error
+message before retrying. Nested `Cargo.toml` files are excluded from packages,
+so template manifests are stored as `Cargo.toml.tpl`.
 
 For each crate before publishing:
 
 ```bash
+# Run each crate in the order above; cargo waits for index propagation.
 cargo publish -p sefir-core --dry-run --locked
 cargo publish -p sefir-core --locked
-# wait until the new version is visible in the crates.io index
-cargo publish -p sefir-macros --dry-run --locked
-cargo publish -p sefir-macros --locked
-cargo publish -p sefir-security --dry-run --locked
-cargo publish -p sefir-security --locked
-cargo publish -p sefir-auth --dry-run --locked
-cargo publish -p sefir-auth --locked
-cargo publish -p sefir-openapi --dry-run --locked
-cargo publish -p sefir-openapi --locked
-cargo publish -p sefir-data --dry-run --locked
-cargo publish -p sefir-data --locked
-cargo publish -p sefir-observe --dry-run --locked
-cargo publish -p sefir-observe --locked
-cargo publish -p sefir --dry-run --locked
-cargo publish -p sefir --locked
-cargo publish -p sefir-cli --dry-run --locked
-cargo publish -p sefir-cli --locked
+# repeat for sefir-data, sefir-security, sefir-auth, sefir-macros,
+# sefir-observe, sefir-openapi, sefir, sefir-cli
 ```
 
 Checklist for each publish:
@@ -123,10 +115,9 @@ Checklist for each publish:
 - [ ] Publish uses OIDC trusted publishing; no long-lived token is exported.
 - [ ] Wait for index propagation before dry-running the next dependent crate.
 
-Current v0.1 status (local, before the first publish): `sefir-core` and
-`sefir-macros` pass `cargo publish --dry-run` including license files in the
-package. `sefir-openapi` and `sefir` dry runs are blocked until their internal
-dependencies exist on crates.io, which is expected for the first release.
+v0.1.0 status: all nine crates were published to crates.io on 2026-12-19 from
+the commit the `v0.1.0` tag points to. A clean-room project depending on
+`sefir 0.1.0` from crates.io builds and serves a request.
 
 ## 4. Tag, artifacts, and announcement
 
