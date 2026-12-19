@@ -60,6 +60,12 @@ impl FromRequestParts<SefirState> for Tx {
     }
 }
 
+// `tx` is `Some` from construction until `commit`/`rollback` consume `self`, so
+// no `Tx` that can still be dereferenced ever holds `None`.
+#[allow(
+    clippy::expect_used,
+    reason = "tx is Some until commit/rollback consume self"
+)]
 impl Deref for Tx {
     type Target = DatabaseTransaction;
 
@@ -68,12 +74,20 @@ impl Deref for Tx {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "tx is Some until commit/rollback consume self"
+)]
 impl DerefMut for Tx {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.tx.as_mut().expect("transaction is active")
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "tx is Some until commit/rollback consume self"
+)]
 impl Tx {
     /// Commits the transaction.
     ///

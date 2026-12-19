@@ -1,5 +1,6 @@
 //! Framework-level tests for validation, schemas, status handling, and errors.
 #![cfg(feature = "openapi")]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use sefir::prelude::*;
 use sefir::test::TestClient;

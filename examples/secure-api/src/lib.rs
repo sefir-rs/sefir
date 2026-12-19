@@ -27,6 +27,10 @@
 //! `alice` / `alice-demo-password` (member), `bob` / `bob-demo-password`
 //! (member), `viewer` / `viewer-demo-password` (viewer), `admin` /
 //! `admin-demo-password` (admin).
+#![allow(
+    clippy::expect_used,
+    reason = "demo app: startup configuration failures should abort"
+)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;

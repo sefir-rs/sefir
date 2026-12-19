@@ -4,6 +4,7 @@
 //! validation, JSON serialization, response conversion) through the test
 //! client. They do not measure kernel networking or TLS; see
 //! `docs/benchmarks/v0.1-in-memory.md` for the baseline notes.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::hint::black_box;
 

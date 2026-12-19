@@ -147,6 +147,10 @@ impl LoginLimiter {
     /// Creates a limiter with default settings (5 failures / 15 min → 15 min
     /// lockout).
     #[must_use]
+    #[allow(
+        clippy::expect_used,
+        reason = "infallible: built-in defaults satisfy the constructor invariants"
+    )]
     pub fn default_limiter() -> Self {
         Self::new(LoginLimiterConfig::default()).expect("default login limiter settings are valid")
     }

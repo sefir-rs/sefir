@@ -172,6 +172,10 @@ impl TotpSecretCipher {
         Ok(Self::from_key_bytes(material.expose_secret().clone()))
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "callers validate that the key is exactly 32 bytes"
+    )]
     fn from_key_bytes(key: Vec<u8>) -> Self {
         let key_array =
             Key::try_from(key.as_slice()).expect("from_key_bytes is only called with 32-byte keys");

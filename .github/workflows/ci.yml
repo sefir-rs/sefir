@@ -79,6 +79,19 @@ jobs:
             --sefir-path "$GITHUB_WORKSPACE/crates/sefir"
           cargo check --manifest-path "$RUNNER_TEMP/sefir-template-check/Cargo.toml"
 
+  feature-powerset:
+    name: Feature combinations (cargo-hack)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-hack
+      - name: Check every feature on its own
+        run: >
+          cargo hack check --locked --each-feature
+          -p sefir -p sefir-core -p sefir-security -p sefir-auth -p sefir-data -p sefir-observe
+
   admin-ui:
     name: Admin UI
     runs-on: ubuntu-latest

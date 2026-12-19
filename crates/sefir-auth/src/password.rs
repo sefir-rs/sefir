@@ -106,6 +106,10 @@ impl std::fmt::Debug for PasswordHasher {
 }
 
 impl Default for PasswordHasher {
+    #[allow(
+        clippy::expect_used,
+        reason = "infallible: built-in defaults satisfy the constructor invariants"
+    )]
     fn default() -> Self {
         Self::new(Params::DEFAULT).expect("Argon2 default parameters meet the minimum policy")
     }

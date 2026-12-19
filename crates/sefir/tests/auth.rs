@@ -1,5 +1,6 @@
 //! End-to-end tests for sessions, CSRF, JWT, API keys, and authorization.
 #![cfg(feature = "auth")]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::collections::HashMap;
 use std::sync::Arc;

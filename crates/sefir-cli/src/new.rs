@@ -63,9 +63,7 @@ fn validate_project_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 64 {
         return Err("project name must be between 1 and 64 characters".to_owned());
     }
-    let mut chars = name.chars();
-    let first = chars.next().expect("non-empty checked");
-    if !first.is_ascii_alphabetic() {
+    if !name.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
         return Err("project name must start with an ASCII letter".to_owned());
     }
     if !name

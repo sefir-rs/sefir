@@ -3,6 +3,8 @@
 //! Runs when `DATABASE_URL` is set (CI provides a PostgreSQL service); skips
 //! cleanly otherwise.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::time::Duration;
 
 use axum::extract::FromRequestParts;

@@ -459,6 +459,10 @@ impl MfaChallengeManager {
 
     /// Creates a manager with the default 5-minute TTL.
     #[must_use]
+    #[allow(
+        clippy::expect_used,
+        reason = "infallible: built-in defaults satisfy the constructor invariants"
+    )]
     pub fn default_manager() -> Self {
         Self::new(MfaChallengeConfig::default()).expect("default MFA challenge TTL is valid")
     }

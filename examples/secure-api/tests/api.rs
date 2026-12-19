@@ -1,4 +1,5 @@
 //! End-to-end tests for the Secure API example.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::time::SystemTime;
 
