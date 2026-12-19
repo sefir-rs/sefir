@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "OpenAPI 3.1 document generation and documentation UI for Sefir"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-openapi"
 keywords = ["openapi", "api", "documentation", "web"]
 categories = ["web-programming::http-server"]

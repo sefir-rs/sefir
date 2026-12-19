@@ -1,0 +1,8 @@
+# Security-sensitive code requires maintainer review (see GOVERNANCE.md).
+*                                   @abdullahozcan
+/crates/sefir-auth/                 @abdullahozcan
+/crates/sefir-security/             @abdullahozcan
+/.github/                           @abdullahozcan
+/deny.toml                          @abdullahozcan
+/SECURITY.md                        @abdullahozcan
+/docs/security/                     @abdullahozcan

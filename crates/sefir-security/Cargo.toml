@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Security headers, host validation, limits and in-memory rate limiting for Sefir"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-security"
 keywords = ["web", "security", "api", "rate-limit", "headers"]
 categories = ["web-programming::http-server"]

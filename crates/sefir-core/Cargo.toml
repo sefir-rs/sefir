@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Core extractors, validation, schema, error and routing primitives for Sefir"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-core"
 keywords = ["web", "api", "framework", "openapi", "validation"]
 categories = ["web-programming::http-server"]

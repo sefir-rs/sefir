@@ -1,0 +1,36 @@
+name: Feature request
+description: Propose a new capability or API change.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Sefir defaults to the secure choice. Explain the problem first; a proposed API is welcome but optional.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what is hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Sketch the API or behavior. Say what the safe default would be and how users opt out.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: security
+    attributes:
+      label: Touches security behavior?
+      description: Authentication, sessions, input handling, defaults, dependencies, or trust boundaries.
+      options:
+        - "No"
+        - "Yes"
+    validations:
+      required: true

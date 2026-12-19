@@ -1,15 +1,18 @@
 # Quick start
 
-Install the CLI (from this repository while unpublished):
+Install the CLI:
 
 ```bash
-cargo install --path crates/sefir-cli
+cargo install sefir-cli
 ```
+
+The binary is named `sefir`. To build it from a checkout instead, run
+`cargo install --path crates/sefir-cli`.
 
 Create and run a project:
 
 ```bash
-sefir new my-api --template rest --sefir-path crates/sefir
+sefir new my-api --template rest
 cd my-api
 cargo run
 ```

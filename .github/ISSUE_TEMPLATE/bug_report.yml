@@ -1,0 +1,50 @@
+name: Bug report
+description: Something does not behave as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here. Follow [SECURITY.md](https://github.com/sefir-rs/sefir/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Sefir version
+      description: Crate versions from `Cargo.lock`, or the commit if built from source.
+      placeholder: sefir 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version and platform
+      placeholder: rustc 1.89.0, Linux x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the response status, body, and relevant logs. Remove secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: A small handler or test that shows the problem.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: features
+    attributes:
+      label: Enabled features
+      description: The `sefir` features in your `Cargo.toml`.
+      placeholder: 'sefir = { version = "0.1", features = ["data", "observe"] }'

@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While Sefir is in `0.x`, minor releases may contain breaking changes.
 
+## [Unreleased]
+
+### Added
+
+- Per-crate `README.md` files and `readme` metadata for every published crate.
+- GitHub issue forms (bug report, feature request), a pull request template, and
+  `CODEOWNERS` for security-sensitive paths.
+- `clippy::unwrap_used` and `clippy::expect_used` workspace lints (tests exempt),
+  CodeQL, dependency review, and a `cargo-hack --each-feature` CI job.
+
+### Changed
+
+- `sefir-cli` project templates store their manifests as `Cargo.toml.tpl` so the
+  files are included in the crates.io package.
+- Quick start and contributor docs describe the published crates and the current
+  test commands.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

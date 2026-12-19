@@ -6,8 +6,8 @@ yanked but not replaced), so a mistake costs a version number.
 
 ## 0. Before the first public release
 
-- [ ] Register the `sefir-rs` GitHub organization/repository and push `main`.
-- [ ] Confirm crate names and ownership on crates.io (`sefir`, `sefir-core`,
+- [x] Register the `sefir-rs` GitHub organization/repository and push `main`.
+- [x] Confirm crate names and ownership on crates.io (`sefir`, `sefir-core`,
       `sefir-macros`, `sefir-openapi`, `sefir-security`, `sefir-auth`,
       `sefir-data`, `sefir-observe`, `sefir-cli`; all were unclaimed at
       planning time).

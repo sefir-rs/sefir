@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Procedural macros for Sefir routes, validation and schemas"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-macros"
 keywords = ["web", "api", "macros", "openapi", "validation"]
 categories = ["web-programming"]

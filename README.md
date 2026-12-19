@@ -6,12 +6,19 @@
 
 **Secure-by-default, FastAPI-style APIs in Rust.**
 
+[![crates.io](https://img.shields.io/crates/v/sefir.svg)](https://crates.io/crates/sefir)
+[![docs.rs](https://img.shields.io/docsrs/sefir)](https://docs.rs/sefir)
+[![CI](https://github.com/sefir-rs/sefir/actions/workflows/ci.yml/badge.svg)](https://github.com/sefir-rs/sefir/actions/workflows/ci.yml)
+[![MSRV](https://img.shields.io/badge/MSRV-1.89-blue.svg)](Cargo.toml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 Sefir (Turkish for *envoy* or *messenger*) is an open-source web API framework
 that pairs attribute-based route definitions and automatic OpenAPI 3.1 docs
 with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
 
-> **Project status: pre-1.0, experimental.** The API is unstable and the
-> project has **not** been independently audited. The v0.2 HTTP security
+> **Project status: pre-1.0, experimental.** `0.1.0` is published on
+> [crates.io](https://crates.io/crates/sefir). The API is unstable and the
+> project has **not** been independently audited. The HTTP security
 > baseline is largely in place (security headers, CORS, limits, timeouts, rate
 > limiting, panic catching, trusted-proxy handling including RFC 7239
 > `Forwarded` and the `ClientIp` extractor, an optional SSRF-safe outbound
@@ -59,7 +66,8 @@ with Rust's type safety, Tokio's async runtime, and RFC 9457 Problem Details.
   DNS validation, pinned resolution against rebinding, re-validated redirects,
   no proxy environment variables, and bounded responses.
 - **Modular by design.** The core stays small; official security, auth, data,
-  observability, and CLI crates arrive as separately versioned pieces.
+  observability, and CLI crates are published as separate crates
+  (`sefir-security`, `sefir-auth`, `sefir-data`, `sefir-observe`, `sefir-cli`).
 
 ## Quick start
 

@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Prometheus metrics, liveness and readiness endpoints for Sefir"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-observe"
 keywords = ["web", "observability", "prometheus", "health", "metrics"]
 categories = ["web-programming::http-server"]

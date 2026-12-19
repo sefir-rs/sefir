@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Database pools, migrations, transactions, pagination, idempotency and ETag helpers for Sefir"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-data"
 keywords = ["web", "database", "sea-orm", "pagination", "idempotency"]
 categories = ["web-programming::http-server"]

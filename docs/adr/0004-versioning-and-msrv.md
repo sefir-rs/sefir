@@ -54,7 +54,8 @@ in real applications.
    request.
 3. Run `cargo publish --dry-run` for each crate in dependency order.
 4. Tag the release (`vX.Y.Z`) and publish crates in dependency order:
-   `sefir-core`, `sefir-macros`, `sefir-openapi`, then `sefir`.
+   `sefir-core`, `sefir-data`, `sefir-security`, `sefir-auth`, `sefir-macros`,
+   `sefir-observe`, `sefir-openapi`, `sefir`, then `sefir-cli`.
 5. Verify the published artifacts from a clean environment using the packaged
    crates, not the workspace paths.
 6. Create GitHub release notes. Starting with the trusted-publishing migration,

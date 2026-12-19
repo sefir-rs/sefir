@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Authentication, sessions, JWT/JWKS, API keys and authorization for Sefir"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-auth"
 keywords = ["web", "authentication", "jwt", "sessions", "rbac"]
 categories = ["web-programming::http-server"]

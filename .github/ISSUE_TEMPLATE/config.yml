@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/sefir-rs/sefir/blob/main/SECURITY.md
+    about: Do not open a public issue for vulnerabilities. Follow the private reporting steps in SECURITY.md.
+  - name: Read the guide
+    url: https://github.com/sefir-rs/sefir/tree/main/docs/book/src
+    about: Quick start, routing, security, auth, data, and deployment documentation.

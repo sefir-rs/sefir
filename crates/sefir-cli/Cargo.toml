@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "CLI for Sefir: scaffold projects, inspect routes, fetch OpenAPI, diagnose configs, and generate keys"
+readme = "README.md"
 documentation = "https://docs.rs/sefir-cli"
 keywords = ["web", "cli", "scaffold", "openapi", "framework"]
 categories = ["command-line-utilities", "web-programming::http-server"]

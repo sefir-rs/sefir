@@ -9,7 +9,9 @@ and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before contributing.
 ## Development setup
 
 - Rust stable (the workspace tracks an MSRV of 1.89, edition 2024).
-- No database, Docker, or external service is required for the v0.1 test suite.
+- No database, Docker, or external service is required for the default test suite.
+  PostgreSQL and Redis integration tests are `#[ignore]`d or skip cleanly unless
+  `DATABASE_URL` / `REDIS_URL` are set; CI runs them against service containers.
 - Platform support is Linux, macOS, and Windows; CI runs all three.
 
 ```bash
@@ -17,13 +19,19 @@ git clone https://github.com/sefir-rs/sefir.git
 cd sefir
 
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
 cargo test -p sefir-security --features client --lib
 cargo check -p sefir --no-default-features --lib --tests
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo audit
+cargo deny check
 ```
+
+Clippy denies `clippy::unwrap_used` and `clippy::expect_used` outside tests. If an
+`expect` documents a true invariant, add a narrow `#[allow(clippy::expect_used, reason = "...")]`.
+Nested `Cargo.toml` files are excluded from crates.io packages, so template
+manifests are stored as `Cargo.toml.tpl`.
 
 ## Project layout
 
@@ -32,6 +40,9 @@ cargo audit
 | `crates/sefir` | Facade crate: `App`, test client, prelude, re-exports |
 | `crates/sefir-auth` | Passwords, JWT/JWKS, sessions + CSRF, API keys, auth extractors, RBAC |
 | `crates/sefir-core` | Extractors, errors, validation, schemas, route metadata |
+| `crates/sefir-data` | SeaORM database, migrations, transactions, pagination, idempotency, ETag |
+| `crates/sefir-observe` | Prometheus metrics, health endpoints, optional OTLP export |
+| `crates/sefir-cli` | The `sefir` command-line tool and project templates |
 | `crates/sefir-macros` | Route attribute macros, `Validate` and `Schema` derives |
 | `crates/sefir-openapi` | OpenAPI 3.1 document builder and docs page |
 | `crates/sefir-security` | Security headers, CORS, host allowlist, limits, timeouts, concurrency cap, in-memory rate limiting |
