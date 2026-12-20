@@ -23,7 +23,11 @@ jobs:
         with:
           tool: cargo-fuzz
       - name: Run ${{ matrix.target }} for two minutes
-        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=120 -rss_limit_mb=2048
+        # cargo-fuzz installed from a musl release binary defaults to the musl
+        # target, which is not installed on the runner. Build for the host.
+        run: >
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu
+          ${{ matrix.target }} -- -max_total_time=120 -rss_limit_mb=2048
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4
