@@ -124,6 +124,26 @@ const USERS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS sefir_shop_users (
     roles TEXT NOT NULL DEFAULT 'customer'
 )";
 
+const USERS_SCHEMA_LOCK_KEY: i64 = 0x5EF1_5409_0001;
+
+/// Creates the users table. The advisory lock keeps concurrent starts from
+/// colliding on PostgreSQL catalog rows, which `IF NOT EXISTS` alone does not
+/// prevent.
+async fn ensure_users_table(db: &Database) -> Result<(), DataError> {
+    let tx = db.begin().await?;
+    tx.query_one(statement(
+        "SELECT pg_advisory_xact_lock($1)",
+        vec![Value::from(USERS_SCHEMA_LOCK_KEY)],
+    ))
+    .await
+    .map_err(DataError::from)?;
+    tx.execute_unprepared(USERS_SCHEMA)
+        .await
+        .map_err(DataError::from)?;
+    tx.commit().await.map_err(DataError::from)?;
+    Ok(())
+}
+
 /// Connects, creates the schemas, and returns the finished application.
 ///
 /// # Errors
@@ -133,10 +153,7 @@ const USERS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS sefir_shop_users (
 pub async fn build_app(config: Config) -> Result<App, Box<dyn std::error::Error>> {
     let db = Database::connect(&config.database_url).await?;
     ensure_auth_schema(&db).await?;
-    db.connection()
-        .execute_unprepared(USERS_SCHEMA)
-        .await
-        .map_err(DataError::from)?;
+    ensure_users_table(&db).await?;
 
     let hasher = PasswordHasher::default();
     if let (Some(email), Some(password)) = (&config.admin_email, &config.admin_password) {
