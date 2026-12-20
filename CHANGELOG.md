@@ -10,6 +10,15 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
 
 ### Added
 
+- `sefir-commerce` crate: exact multi-currency `Money` and ISO 4217 `Currency`,
+  tax-inclusive and exclusive pricing in basis points, catalog and stock with
+  reservations that cannot oversell, carts, checkout with price snapshots,
+  expiring reservations, an order state machine, a `PaymentProvider` trait with
+  signed replay-resistant webhooks and refund flagging, a mock provider,
+  keyset-paginated customer and admin routes with OpenAPI (`install`), and a
+  PostgreSQL schema that is safe to apply while serving traffic (ADR-0031).
+- `examples/shop`: a runnable shop with registration, sessions with CSRF, and the
+  commerce routes, plus a guide chapter.
 - Per-crate `README.md` files and `readme` metadata for every published crate.
 - GitHub issue forms (bug report, feature request), a pull request template, and
   `CODEOWNERS` for security-sensitive paths.

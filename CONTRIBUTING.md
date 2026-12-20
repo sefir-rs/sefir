@@ -42,6 +42,7 @@ manifests are stored as `Cargo.toml.tpl`.
 | `crates/sefir-core` | Extractors, errors, validation, schemas, route metadata |
 | `crates/sefir-data` | SeaORM database, migrations, transactions, pagination, idempotency, ETag |
 | `crates/sefir-observe` | Prometheus metrics, health endpoints, optional OTLP export |
+| `crates/sefir-commerce` | Money, tax, catalog, stock, carts, orders, payments, and shop routes |
 | `crates/sefir-cli` | The `sefir` command-line tool and project templates |
 | `crates/sefir-macros` | Route attribute macros, `Validate` and `Schema` derives |
 | `crates/sefir-openapi` | OpenAPI 3.1 document builder and docs page |

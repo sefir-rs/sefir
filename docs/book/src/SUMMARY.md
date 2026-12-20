@@ -7,6 +7,7 @@
 - [Security baseline](security.md)
 - [Authentication](auth.md)
 - [Data layer](data.md)
+- [E-commerce](commerce.md)
 - [Observability](observe.md)
 - [CLI](cli.md)
 - [Security cookbook](cookbook.md)
