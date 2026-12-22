@@ -26,7 +26,7 @@ jobs:
         run: python3 scripts/generate-sbom.py > sbom.cdx.json
       - name: Package enumeration dry run
         run: scripts/release-dry-run.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom-cyclonedx
           path: sbom.cdx.json
