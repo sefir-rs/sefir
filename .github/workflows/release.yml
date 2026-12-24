@@ -32,7 +32,7 @@ jobs:
           path: sbom.cdx.json
       - name: Attest SBOM provenance
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: actions/attest-sbom@v2
+        uses: actions/attest-sbom@v4
         with:
           subject-path: Cargo.lock
           sbom-path: sbom.cdx.json
