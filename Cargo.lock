@@ -2664,6 +2664,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sefir-example-fieldservice"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "sefir",
+ "sefir-commerce",
+ "sefir-fieldservice",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "sefir-example-hello"
 version = "0.0.0"
 dependencies = [
@@ -2720,6 +2736,23 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "sefir-fieldservice"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http",
+ "sefir",
+ "sefir-commerce",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

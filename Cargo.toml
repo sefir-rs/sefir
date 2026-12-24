@@ -12,6 +12,8 @@ members = [
     "crates/sefir-data",
     "crates/sefir-cli",
     "crates/sefir-commerce",
+    "crates/sefir-fieldservice",
+    "examples/fieldservice",
     "examples/hello",
     "examples/production",
     "examples/secure-api",
@@ -42,6 +44,7 @@ sefir-security = { path = "crates/sefir-security", version = "0.1.0" }
 sefir-observe = { path = "crates/sefir-observe", version = "0.1.0" }
 sefir-data = { path = "crates/sefir-data", version = "0.1.0" }
 sefir-commerce = { path = "crates/sefir-commerce", version = "0.1.0" }
+sefir-fieldservice = { path = "crates/sefir-fieldservice", version = "0.1.0" }
 
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "multipart", "query", "tokio"] }
 futures-util = { version = "0.3.34", features = ["std"] }

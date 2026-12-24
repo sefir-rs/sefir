@@ -17,6 +17,16 @@ While Sefir is in `0.x`, minor releases may contain breaking changes.
   signed replay-resistant webhooks and refund flagging, a mock provider,
   keyset-paginated customer and admin routes with OpenAPI (`install`), and a
   PostgreSQL schema that is safe to apply while serving traffic (ADR-0031).
+- `sefir-fieldservice` crate for companies that send technicians to customers:
+  work orders with an eleven-transition state machine, versioned quotes,
+  double-booking-proof dispatch with ranked suggestions, role-aware views
+  (technicians never see prices), invoices and payments on top of
+  `sefir-commerce`, reviews, warranty claims with unbilled follow-up visits, and
+  technician location privacy: per-job permission or a global block, sharing
+  only while travelling to an allowed job, automatic expiry, deletion of stored
+  positions, and `presence` shown in every list regardless (ADR-0032).
+- `examples/fieldservice`: a runnable service company with accounts, sessions
+  with CSRF, and technician account creation, plus a guide chapter.
 - `examples/shop`: a runnable shop with registration, sessions with CSRF, and the
   commerce routes, plus a guide chapter.
 - Per-crate `README.md` files and `readme` metadata for every published crate.

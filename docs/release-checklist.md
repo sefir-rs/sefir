@@ -90,6 +90,7 @@ registry). Publish in dependency order:
 8. `sefir`
 9. `sefir-cli`
 10. `sefir-commerce`
+11. `sefir-fieldservice` (after `sefir-commerce`)
 
 `sefir-data` must come before `sefir-auth` because `sefir-auth` depends on it.
 crates.io rate-limits new crates (about one every 10 minutes after the first

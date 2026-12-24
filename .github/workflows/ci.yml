@@ -26,7 +26,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Crate license files match the workspace root
         run: |
-          for crate in sefir sefir-auth sefir-core sefir-macros sefir-openapi sefir-security sefir-data sefir-observe sefir-commerce sefir-cli; do
+          for crate in sefir sefir-auth sefir-core sefir-macros sefir-openapi sefir-security sefir-data sefir-observe sefir-commerce sefir-fieldservice sefir-cli; do
             cmp LICENSE-MIT "crates/$crate/LICENSE-MIT"
             cmp LICENSE-APACHE "crates/$crate/LICENSE-APACHE"
           done
@@ -177,6 +177,8 @@ jobs:
       - run: cargo test --locked -p sefir-example-secure-api --test api redis_shared_stores_work_across_app_instances
       - run: cargo test --locked -p sefir-commerce --test shop --test openapi
       - run: cargo test --locked -p sefir-example-shop
+      - run: cargo test --locked -p sefir-fieldservice --test fieldservice
+      - run: cargo test --locked -p sefir-example-fieldservice
       - run: cargo check -p sefir --features redis-auth --locked
       - run: cargo check -p sefir --features redis-data --locked
       - run: cargo check -p sefir --features postgres-auth --locked

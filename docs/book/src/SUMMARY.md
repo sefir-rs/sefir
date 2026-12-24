@@ -8,6 +8,7 @@
 - [Authentication](auth.md)
 - [Data layer](data.md)
 - [E-commerce](commerce.md)
+- [Field service](fieldservice.md)
 - [Observability](observe.md)
 - [CLI](cli.md)
 - [Security cookbook](cookbook.md)

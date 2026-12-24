@@ -1,0 +1,33 @@
+[package]
+name = "sefir-fieldservice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Field service building blocks for Sefir: work orders, quotes, scheduling, technicians, privacy-aware location, invoices, reviews, and warranty"
+readme = "README.md"
+documentation = "https://docs.rs/sefir-fieldservice"
+keywords = ["field-service", "work-orders", "scheduling", "api", "web"]
+categories = ["web-programming::http-server"]
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+http.workspace = true
+sefir = { workspace = true, features = ["auth", "data"] }
+sefir-commerce.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time = { version = "0.3", default-features = false, features = ["std", "parsing", "formatting"] }
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tokio.workspace = true
